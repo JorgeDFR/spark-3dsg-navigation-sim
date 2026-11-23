@@ -1,0 +1,19 @@
+# Exact revisions inspected for the graph and planner compatibility investigation.
+# No image consumes this manifest. These revisions have not been smoke built together.
+repositories:
+  hydra:
+    type: git
+    url: https://github.com/MIT-SPARK/Hydra.git
+    version: 1e89319efd59d73bd189664bf8fa6f9c7e56c5ca
+  spark_dsg:
+    type: git
+    url: https://github.com/MIT-SPARK/Spark-DSG.git
+    version: 6d678d5ab72dd5a19a03b16cbf1107d100fbb01b
+  spark_config:
+    type: git
+    url: https://github.com/MIT-SPARK/Spark-Config.git
+    version: 81a97a1106ad3852e280ac9e200bc6c8f36e1357
+  omniplanner:
+    type: git
+    url: https://github.com/JorgeDFR/omniplanner.git
+    version: e893e69497229f9eedead7e09c81c22180d7967b

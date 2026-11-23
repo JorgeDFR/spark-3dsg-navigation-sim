@@ -1,0 +1,8 @@
+repos:
+  - repo: local
+    hooks:
+      - id: repository-lint
+        name: repository lint
+        language: system
+        entry: make lint
+        pass_filenames: false

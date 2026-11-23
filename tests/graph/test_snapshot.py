@@ -1,0 +1,112 @@
+"""Test the locked Spark-DSG library and Hydra ROS transport in the graph image."""
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import rclpy
+import spark_dsg
+from hydra_msgs.msg import DsgUpdate
+from rclpy.node import Node
+
+from spark_navigation_sim.io.graph_io import load_snapshot, summarize, validate_world_binding
+from spark_navigation_sim.io.scenario_schema import InputError, load_yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+TOPIC = "/hilbert/sim/graph"
+
+
+@pytest.fixture
+def synthetic(tmp_path):
+    graph = spark_dsg.DynamicSceneGraph()
+    world = load_yaml(ROOT / "config/worlds/office_loop.yaml")
+    waypoints = world["navigation"]["waypoints"]
+    for i, point in enumerate(waypoints.values()):
+        node_id = spark_dsg.NodeSymbol("p", i).value
+        attributes = spark_dsg.PlaceNodeAttributes()
+        attributes.position = [point["x"], point["y"], 0.0]
+        assert graph.add_node("PLACES", node_id, attributes)
+        point["dsg_node"] = str(node_id)
+    for a, b in world["navigation"]["edges"]:
+        assert graph.insert_edge(int(waypoints[a]["dsg_node"]), int(waypoints[b]["dsg_node"]))
+    path = tmp_path / "dsg.json"
+    graph.save(str(path), False)
+    return path, world
+
+
+def test_snapshot_bindings_and_binary_round_trip(synthetic):
+    path, world = synthetic
+    graph, checksum = load_snapshot(path)
+    assert len(checksum) == 64
+    validate_world_binding(graph, world, "PLACES")
+    decoded = spark_dsg.DynamicSceneGraph.from_binary(graph.to_binary(False))
+    assert summarize(decoded) == summarize(graph)
+    validate_world_binding(decoded, world, "PLACES")
+
+    world["navigation"]["waypoints"]["c"]["x"] = 1.1
+    with pytest.raises(InputError, match="world XY does not match"):
+        validate_world_binding(graph, world, "PLACES")
+    world["navigation"]["waypoints"]["c"]["dsg_node"] = "987"
+    with pytest.raises(InputError, match="absent"):
+        validate_world_binding(graph, world, "PLACES")
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["synthetic", "mapping-artifact"])
+def test_late_volatile_subscriber_decodes_actual_hydra_message(synthetic, external, tmp_path):
+    path, world = synthetic
+    if external:
+        external_path = os.environ.get("TEST_DSG")
+        if not external_path:
+            pytest.skip("set DSG to a read-only container path for the mapping-artifact gate")
+        path, world = Path(external_path), None
+    graph, checksum = load_snapshot(path)
+    with (tmp_path / "publisher.log").open("w+") as log:
+        process = subprocess.Popen([
+            sys.executable, "-m", "spark_navigation_sim.ros.graph_publisher_node",
+            "publish", str(path), "--frame", "hilbert/map",
+        ], stdout=log, stderr=subprocess.STDOUT)
+        try:
+            # Wait for the publisher's first update before adding a volatile subscriber.
+            log_path = tmp_path / "publisher.log"
+            deadline = time.monotonic() + 15
+            while "Published first DSG snapshot" not in log_path.read_text():
+                assert process.poll() is None, log_path.read_text()
+                assert time.monotonic() < deadline, "publisher startup timed out"
+                time.sleep(0.05)
+            rclpy.init(args=[])
+            node = Node("graph_decode_contract", namespace="/hilbert")
+            try:
+                received = []
+                node.create_subscription(DsgUpdate, TOPIC, received.append, 10)
+                deadline = time.monotonic() + 12
+                while not received and time.monotonic() < deadline:
+                    rclpy.spin_once(node, timeout_sec=0.1)
+                assert received, "timed out waiting for full snapshot"
+                msg = received[0]
+                assert msg.full_update and msg.sequence_number > 1
+                assert msg.header.frame_id == "hilbert/map"
+                assert not msg.deleted_nodes and not msg.deleted_edges
+                decoded = spark_dsg.DynamicSceneGraph.from_binary(bytes(msg.layer_contents))
+                expected = {**summarize(graph), "has_mesh": False}
+                assert summarize(decoded) == expected
+                assert set(decoded.node_lookup) == set(graph.node_lookup)
+                if world is not None:
+                    validate_world_binding(decoded, world, "PLACES")
+                assert load_snapshot(path)[1] == checksum
+            finally:
+                node.destroy_node()
+                rclpy.try_shutdown()
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            log.seek(0)
+            print(log.read())

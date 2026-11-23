@@ -1,0 +1,2 @@
+# Generated scene graphs are large JSON artifacts. Suppress textual diffs.
+data/examples/*.json -diff

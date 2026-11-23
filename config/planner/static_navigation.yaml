@@ -1,0 +1,10 @@
+robots:
+  - type: robot_executor
+    robot_name: hilbert
+    robot_type: simulated-spot
+    body_frame: hilbert/base_link
+planners:
+  visit_objects_pddl:
+    plugin:
+      type: Pddl
+      domain_name: GotoObjectDomain

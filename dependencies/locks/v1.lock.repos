@@ -1,0 +1,6 @@
+# Source-resolved core candidate. Runtime verification is tracked in docs/DEPENDENCIES.md.
+repositories:
+  spot_tools:
+    type: git
+    url: https://github.com/robustrobotics/spot_tools.git
+    version: 138bda69e9e5e0745e1f1a7bd281083b432b9fab

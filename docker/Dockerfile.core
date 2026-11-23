@@ -1,0 +1,152 @@
+# syntax=docker/dockerfile:1.7
+FROM ros:jazzy-ros-core-noble AS base
+ENV ROS_WS=/opt/spark_nav_ws \
+    SIM_ROOT=/home/spark/spark-3dsg-navigation-sim \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+FROM base AS resolver
+RUN apt-get update && apt-get install -y --no-install-recommends git python3-vcstool python3-yaml \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/shell/lock_dependencies.sh /tmp/lock_dependencies.sh
+
+FROM resolver AS sources
+COPY dependencies/locks/v1.lock.repos /tmp/v1.lock.repos
+COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
+RUN bash /tmp/bootstrap_dependencies.sh /upstream /tmp/v1.lock.repos
+
+FROM base AS dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential python3-colcon-common-extensions python3-rosdep \
+    && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
+    && rosdep update --rosdistro jazzy
+COPY --from=sources /upstream/spot_tools/robot_executor_interface/robot_executor_msgs /upstream/spot_tools/robot_executor_interface/robot_executor_msgs
+COPY src/spark_navigation_sim/package.xml ${ROS_WS}/src/spark_navigation_sim/package.xml
+RUN rosdep install -y --ignore-src --rosdistro jazzy -t build -t buildtool -t build_export -t buildtool_export -t exec \
+      --from-paths /upstream/spot_tools/robot_executor_interface/robot_executor_msgs "${ROS_WS}/src" \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM dependencies AS builder
+COPY src ${ROS_WS}/src
+COPY scripts/shell/build_workspace.sh /tmp/build_workspace.sh
+RUN bash /tmp/build_workspace.sh
+
+FROM base AS runtime
+ARG HOST_UID=1000
+ARG HOST_GID=1000
+# Noble can ship an ubuntu account at UID 1000. Give that UID one login name.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3-pytest python3-yaml ros-jazzy-tf2-ros-py ros-jazzy-visualization-msgs \
+      ros-jazzy-rmw-fastrtps-cpp ros-jazzy-ros2launch ros-jazzy-nav-msgs \
+      ros-jazzy-rosidl-default-runtime \
+    && rm -rf /var/lib/apt/lists/* \
+    && test "${HOST_UID}" -gt 0 && test "${HOST_GID}" -gt 0 \
+    && if [ "$(id -u ubuntu 2>/dev/null || true)" = "${HOST_UID}" ]; then userdel ubuntu; fi \
+    && (getent group "${HOST_GID}" >/dev/null || groupadd -g "${HOST_GID}" spark) \
+    && useradd -u "${HOST_UID}" -g "${HOST_GID}" -m -s /bin/bash spark \
+    && install -d -o "${HOST_UID}" -g "${HOST_GID}" /home/spark/data /home/spark/output /home/spark/.ros
+COPY --from=builder ${ROS_WS}/install ${ROS_WS}/install
+COPY . ${SIM_ROOT}
+WORKDIR ${SIM_ROOT}
+ENV HOME=/home/spark
+USER spark
+RUN test "$(id -un)" = spark && test "$(id -u)" = "${HOST_UID}" && test "$(id -g)" = "${HOST_GID}" \
+    && bash docker/ros_entrypoint.sh ros2 pkg prefix robot_executor_msgs \
+    && bash docker/ros_entrypoint.sh ros2 pkg prefix spark_navigation_sim \
+    && bash docker/ros_entrypoint.sh python3 -c 'from robot_executor_msgs.msg import ActionResultMsg; import tf2_ros; assert ActionResultMsg.STATUS_PREEMPTED == "PREEMPTED"'
+ENTRYPOINT ["/bin/bash", "docker/ros_entrypoint.sh"]
+CMD ["bash"]
+
+FROM resolver AS graph-sources
+COPY dependencies/locks/graph.lock.repos /tmp/graph.lock.repos
+COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
+RUN bash /tmp/bootstrap_dependencies.sh /graph-src /tmp/graph.lock.repos
+
+FROM dependencies AS graph-builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libeigen3-dev nlohmann-json3-dev pybind11-dev python3-dev ros-jazzy-ament-cmake-python \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=graph-sources /graph-src/spark_dsg /graph-src/spark_dsg
+COPY --from=graph-sources /graph-src/hydra/hydra_msgs /graph-src/hydra_msgs
+WORKDIR /opt/spark_graph_ws
+RUN source /opt/ros/jazzy/setup.bash \
+    && colcon list --base-paths /graph-src/spark_dsg /graph-src/hydra_msgs \
+    && CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --parallel-workers 2 --merge-install --base-paths /graph-src/spark_dsg /graph-src/hydra_msgs \
+         --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+         -DPYTHON_INSTALL_DIR=lib/python3.12/site-packages \
+         -DBUILD_SHARED_LIBS=OFF -DSPARK_DSG_BUILD_EXAMPLES=OFF -DSPARK_DSG_BUILD_ZMQ=OFF
+
+FROM runtime AS graph
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3-numpy python3-shapely \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=graph-builder /opt/spark_graph_ws/install /opt/spark_graph_ws/install
+COPY --from=graph-sources /graph-src/spark_dsg/LICENSE /usr/share/doc/spark_dsg/LICENSE
+COPY --from=graph-sources /graph-src/hydra/LICENSE /usr/share/doc/hydra_msgs/LICENSE
+ENV GRAPH_WS=/opt/spark_graph_ws \
+    PYTHONPATH=/opt/spark_graph_ws/install/lib/python3.12/site-packages
+USER spark
+RUN bash docker/ros_entrypoint.sh ros2 pkg prefix hydra_msgs \
+    && bash docker/ros_entrypoint.sh python3 -c 'from hydra_msgs.msg import DsgUpdate; from spark_dsg import DynamicSceneGraph; assert DynamicSceneGraph().to_binary()'
+
+FROM runtime AS core
+
+FROM resolver AS planner-sources
+COPY dependencies/locks/planner.lock.repos /tmp/planner.lock.repos
+COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
+RUN bash /tmp/bootstrap_dependencies.sh /planner-src /tmp/planner.lock.repos
+COPY patches/omniplanner-python312-generic-inference.patch /tmp/omniplanner.patch
+RUN mkdir /planner-patched \
+    && cp -a /planner-src/omniplanner/omniplanner /planner-patched/omniplanner \
+    && cd /planner-patched && git apply /tmp/omniplanner.patch
+
+FROM graph-builder AS planner-builder
+COPY --from=builder /opt/spark_nav_ws/install /opt/spark_nav_ws/install
+COPY --from=planner-sources /planner-src/omniplanner/omniplanner_msgs /planner-src/omniplanner_msgs
+COPY --from=planner-sources /planner-src/omniplanner/omniplanner_ros /planner-src/omniplanner_ros
+COPY --from=planner-sources /planner-src/ros_system_monitor/ros_system_monitor_msgs /planner-src/ros_system_monitor_msgs
+WORKDIR /opt/spark_planner_ws
+RUN source /opt/ros/jazzy/setup.bash \
+    && source "${ROS_WS}/install/local_setup.bash" \
+    && source /opt/spark_graph_ws/install/local_setup.bash \
+    && colcon list --base-paths /planner-src \
+    && colcon build --merge-install --base-paths /planner-src --cmake-args -DBUILD_TESTING=OFF
+
+FROM dependencies AS solver-builder
+COPY --from=planner-sources /planner-src/fast_downward /opt/fast-downward
+WORKDIR /opt/fast-downward
+RUN python3 build.py -j2
+
+FROM graph AS planner
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3-networkx python3-parse python3-ruamel.yaml python3-scipy python3-venv \
+      ros-jazzy-tf-transformations \
+    && rm -rf /var/lib/apt/lists/*
+COPY dependencies/planner.requirements.txt /tmp/planner.requirements.txt
+RUN python3 -m venv --system-site-packages /opt/planner-env \
+    && /opt/planner-env/bin/pip install --no-deps --no-cache-dir --only-binary=:all: -r /tmp/planner.requirements.txt
+COPY --from=planner-builder /opt/spark_planner_ws/install /opt/spark_planner_ws/install
+COPY --from=solver-builder /opt/fast-downward/builds/release/bin /opt/fast-downward/builds/release/bin
+COPY --from=planner-sources /planner-src/fast_downward/driver /opt/fast-downward/driver
+COPY --from=planner-sources /planner-src/fast_downward/fast-downward.py /opt/fast-downward/fast-downward.py
+COPY --from=planner-sources /planner-src/fast_downward/LICENSE.md /opt/fast-downward/LICENSE.md
+COPY scripts/shell/fast-downward /usr/local/bin/fast-downward
+COPY --from=planner-sources /planner-patched/omniplanner/src /opt/planner/omniplanner
+COPY --from=planner-sources /planner-src/spark_config/src /opt/planner/spark_config
+COPY --from=planner-sources /planner-src/spark_config/LICENSE /usr/share/doc/spark-config/LICENSE
+COPY --from=planner-sources /planner-src/nlu_interface/nlu_interface/src /opt/planner/nlu_interface
+COPY --from=sources /upstream/spot_tools/robot_executor_interface/robot_executor_interface/src /opt/planner/robot_executor_interface
+COPY --from=sources /upstream/spot_tools/robot_executor_interface/robot_executor_interface_ros/src /opt/planner/robot_executor_interface_ros
+COPY --from=sources /upstream/spot_tools/spot_tools_ros/src/spot_tools_ros/__init__.py /opt/planner/spot_utils/spot_tools_ros/__init__.py
+COPY --from=sources /upstream/spot_tools/spot_tools_ros/src/spot_tools_ros/utils.py /opt/planner/spot_utils/spot_tools_ros/utils.py
+ENV PLANNER_WS=/opt/spark_planner_ws \
+    PATH=/opt/planner-env/bin:${PATH} \
+    PYTHONPATH=/opt/planner-env/lib/python3.12/site-packages:/opt/planner/omniplanner:/opt/planner/spark_config:/opt/planner/nlu_interface:/opt/planner/robot_executor_interface:/opt/planner/robot_executor_interface_ros:/opt/planner/spot_utils:${PYTHONPATH}
+USER spark
+RUN bash docker/ros_entrypoint.sh python3 -c 'from omniplanner_ros.omniplanner_node import OmniPlannerRos; from omniplanner_msgs.msg import PddlGoalMsg; import numpy; assert int(numpy.__version__.split(".")[0]) < 2' \
+    && bash docker/ros_entrypoint.sh python3 -c 'from omniplanner.core.wrappers import RobotWrapper, SymbolicContext; value = RobotWrapper("hilbert", 1); assert isinstance(SymbolicContext({}, value), SymbolicContext[RobotWrapper[int]])' \
+    && fast-downward --help >/dev/null
+
+FROM runtime AS default

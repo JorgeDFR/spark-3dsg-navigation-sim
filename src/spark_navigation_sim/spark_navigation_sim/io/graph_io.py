@@ -1,0 +1,65 @@
+"""Load and validate a Spark-DSG belief snapshot without modifying world truth."""
+
+import hashlib
+import re
+from math import dist, isfinite
+from pathlib import Path
+
+from .scenario_schema import InputError, load_world
+
+POSITION_TOLERANCE_M = 0.02
+
+
+def load_snapshot(path: Path):
+    import spark_dsg
+
+    if path.suffix != ".json" or not path.is_file():
+        raise InputError(f"{path}: expected a readable Spark-DSG .json file")
+    with path.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    try:
+        graph = spark_dsg.DynamicSceneGraph.load(str(path))
+    except (ValueError, RuntimeError) as error:
+        raise InputError(f"{path}: Spark-DSG load failed: {error}") from error
+    if graph is None or not graph.num_nodes():
+        raise InputError(f"{path}: empty Spark-DSG")
+    return graph, checksum
+
+
+def summarize(graph) -> dict:
+    return {
+        "nodes": graph.num_nodes(),
+        "edges": graph.num_edges(),
+        "layers": {
+            f"{layer.id}:{layer.partition}": {"nodes": layer.num_nodes(), "edges": layer.num_edges()}
+            for layer in (*graph.layers, *graph.layer_partitions)
+        },
+        "layer_names": {
+            name: f"{key.layer}:{key.partition}" for name, key in graph.layer_names.items()
+        },
+        "has_mesh": graph.has_mesh(),
+    }
+
+
+def validate_world_binding(graph, world_data: dict, layer_name: str) -> None:
+    world = load_world(world_data)
+    if not graph.has_layer(layer_name):
+        raise InputError(f"graph has no {layer_name} layer")
+    layer = graph.get_layer(layer_name)
+    bindings = set()
+    for name, xy in world.waypoints.items():
+        raw = world_data["navigation"]["waypoints"][name].get("dsg_node")
+        if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,20}", raw) or int(raw) >= 2**64:
+            raise InputError(f"{name}: dsg_node must be a quoted decimal uint64")
+        node_id = int(raw)
+        if node_id in bindings:
+            raise InputError(f"{name}: duplicate graph node ID {raw}")
+        bindings.add(node_id)
+        node = layer.find_node(node_id)
+        if node is None:
+            raise InputError(f"{name}: graph node {raw} is absent from {layer_name}")
+        position = tuple(map(float, node.attributes.position))
+        if not all(map(isfinite, position)) or dist(xy, position[:2]) > POSITION_TOLERANCE_M:
+            raise InputError(f"{name}: world XY does not match graph node {raw}")
+    if not any(bindings <= set(component) for component in layer.connected_components()):
+        raise InputError(f"bound graph nodes must be connected in {layer_name}")

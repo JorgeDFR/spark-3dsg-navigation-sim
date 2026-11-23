@@ -1,0 +1,12 @@
+schema_version: 1
+scenario_id: blocked_route
+mode: executor_only
+world: ../config/worlds/office_loop.yaml
+actions: ../examples/action_sequences/follow_route.yaml
+seed: 17
+max_duration_s: 12.0
+events:
+  - {tick: 45, type: block_edge, edge: [b, c]}
+expected:
+  terminal_status: FAILED
+  reason: blocked_path

@@ -1,0 +1,9 @@
+# Maintainer-only audit inputs. Docker never reads this file.
+repositories:
+  spot_tools:
+    type: git
+    url: https://github.com/robustrobotics/spot_tools.git
+  omniplanner:
+    type: git
+    url: https://github.com/JorgeDFR/omniplanner.git
+    version: jorge_devel

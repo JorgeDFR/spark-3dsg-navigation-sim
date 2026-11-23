@@ -1,0 +1,19 @@
+schema_version: 1
+world_id: office_loop
+frame_id: hilbert/map
+robot:
+  name: hilbert
+  initial_pose: {x: 0.0, y: 0.0, yaw: 0.0}
+  max_linear_speed_mps: 0.5
+  max_angular_speed_radps: 1.0
+  goal_tolerance_m: 0.2
+  footprint_radius_m: 0.3
+navigation:
+  source: explicit_route_graph
+  certified_clearance_radius_m: 0.35
+  waypoints:
+    a: {x: 0.0, y: 0.0, dsg_node: "5764607523034234880"}
+    b: {x: 1.0, y: 0.0, dsg_node: "5764607523034234881"}
+    c: {x: 1.0, y: 1.0, dsg_node: "5764607523034234882"}
+    d: {x: 0.0, y: 1.0, dsg_node: "5764607523034234883"}
+  edges: [[a, b], [b, c], [c, d], [d, a]]

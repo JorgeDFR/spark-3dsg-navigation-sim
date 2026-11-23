@@ -1,0 +1,11 @@
+schema_version: 1
+scenario_id: static_follow
+mode: executor_only
+world: ../config/worlds/office_loop.yaml
+actions: ../examples/action_sequences/follow_route.yaml
+seed: 17
+max_duration_s: 12.0
+events: []
+expected:
+  terminal_status: SUCCESS
+  reason: waypoints_reached

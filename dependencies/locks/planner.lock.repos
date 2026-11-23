@@ -1,0 +1,22 @@
+# Exact source candidates for the isolated author-fork planner image.
+repositories:
+  omniplanner:
+    type: git
+    url: https://github.com/JorgeDFR/omniplanner.git
+    version: e893e69497229f9eedead7e09c81c22180d7967b
+  spark_config:
+    type: git
+    url: https://github.com/MIT-SPARK/Spark-Config.git
+    version: 81a97a1106ad3852e280ac9e200bc6c8f36e1357
+  nlu_interface:
+    type: git
+    url: https://github.com/robustrobotics/nlu_interface.git
+    version: bb5d47ad30161747d13b45a61efbeb994576322d
+  ros_system_monitor:
+    type: git
+    url: https://github.com/MIT-SPARK/ROS-System-Monitor.git
+    version: 2099b08a5807d1b83a98056fe8729edf9e5f120a
+  fast_downward:
+    type: git
+    url: https://github.com/aibasel/downward.git
+    version: 1eef26b2cbf599a1894606aa898d9d49e1034cb9
