@@ -31,30 +31,44 @@ def write_jsonl(path: Path, rows) -> None:
 class RunRecorder:
     def __init__(self, output: Path, root: Path, scenario: Scenario):
         self.started = time.monotonic()
-        self.scenario = scenario
+        self.plan = scenario.plan
+        self.start_position_error = 0.0
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.directory = output / "runs" / f"{scenario.data['scenario_id']}__{stamp}_{uuid4().hex}"
         self.directory.mkdir(parents=True)
         (self.directory / "logs").mkdir()
         for name, data in (
-            ("scenario", scenario.data), ("world", scenario.world_data),
-            ("actions", scenario.actions_data),
+            ("scenario", scenario.data), ("world", scenario.world_data), ("actions", scenario.actions_data),
         ):
-            (self.directory / f"resolved_{name}.yaml").write_text(
-                yaml.safe_dump(data), encoding="utf-8"
-            )
-        lock = root / "dependencies/locks/v1.lock.repos"
-        write_json(self.directory / "upstream_versions.json", yaml.safe_load(lock.read_text()))
-        (self.directory / "source_graph.sha256").write_text(
-            "# No source graph in executor_only mode\n", encoding="utf-8"
-        )
+            if data is not None:
+                (self.directory / f"resolved_{name}.yaml").write_text(
+                    yaml.safe_dump(data), encoding="utf-8"
+                )
+        locks = {"core": "v1.lock.repos"}
+        settings = scenario.settings
+        if scenario.graph is not None or settings.visualization == "rviz":
+            locks["graph"] = "graph.lock.repos"
+        if scenario.goal is not None:
+            locks["planner"] = "planner.lock.repos"
+        if settings.visualization == "rviz" or settings.simulator == "physics":
+            locks["visualization"] = "visualization.lock.repos"
+        lock_data = {name: yaml.safe_load((root / "dependencies/locks" / path).read_text())
+                     for name, path in locks.items()}
+        write_json(self.directory / "upstream_versions.json", lock_data if len(locks) > 1 else lock_data["core"])
+        checksum = f"{scenario.graph_checksum}  {scenario.graph_path}"
+        (self.directory / "source_graph.sha256").write_text(checksum + "\n", encoding="utf-8")
         write_json(self.directory / "run_metadata.json", {
-            "command": sys.argv, "mode": scenario.data["mode"], "backend": "nav_only",
+            "command": sys.argv, **asdict(settings), "pddl_goal": scenario.goal,
+            "backend": "gazebo_harmonic" if settings.simulator == "physics" else "minimalist",
             "seed": scenario.data["seed"], "ros_distro": os.getenv("ROS_DISTRO"),
         })
         self.trace = (self.directory / "robot_poses.csv").open("w", newline="", encoding="utf-8")
         self.writer = csv.writer(self.trace)
         self.writer.writerow(("tick", "elapsed_s", "x", "y", "yaw"))
+
+    def resolved_plan(self, plan):
+        self.plan = plan
+        write_json(self.directory / "compiled_plan.json", asdict(plan))
 
     def pose(self, sim: Simulation) -> None:
         self.writer.writerow((sim.tick, round(sim.tick * STEP, 9), *sim.point, sim.yaw))
@@ -66,6 +80,12 @@ class RunRecorder:
         write_jsonl(self.directory / "executed_actions.jsonl", map(asdict, sim.results))
         counts = Counter(result.status for result in sim.results)
         robot = sim.world.robot
+        actions = self.plan.actions if self.plan is not None else ()
+        goal = next((action.points[-1] for action in reversed(actions) if action.points), None)
+        if any(action.kind != "FOLLOW" for action in actions):
+            write_json(self.directory / "task_state.json", {
+                "objects": sim.objects, "held_object": sim.held_object, "inspected": sorted(sim.inspected),
+            })
         write_json(self.directory / "metrics.json", {
             "scenario_outcome": outcome["scenario_outcome"],
             "reason": outcome["reason"],
@@ -74,10 +94,10 @@ class RunRecorder:
             "distance_traveled_m": sim.distance,
             "simulated_elapsed_s": round(sim.tick * STEP, 9),
             "runtime_elapsed_s": time.monotonic() - self.started,
-            "start_position_error_m": 0.0,
-            "goal_position_error_m": dist(sim.point, self.scenario.plan.actions[-1].points[-1]),
+            "start_position_error_m": self.start_position_error,
+            "goal_position_error_m": dist(sim.point, goal) if goal is not None else None,
             "start_to_end_displacement_m": dist(robot.initial, sim.point),
-            "waypoint_tolerance_m": robot.tolerance,
+            "waypoint_tolerance_m": getattr(sim, "planar_tolerance", robot.tolerance),
             "collision_attempts_prevented": sim.prevented,
             "invalid_plan_attempts": sim.invalid,
             "plan_count": len(sim.seen),

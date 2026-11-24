@@ -1,0 +1,19 @@
+schema_version: 1
+world_id: task_route
+frame_id: hilbert/map
+robot:
+  name: hilbert
+  initial_pose: {x: 0.0, y: 0.0, yaw: 0.0}
+  max_linear_speed_mps: 0.5
+  max_angular_speed_radps: 1.0
+  goal_tolerance_m: 0.2
+  footprint_radius_m: 0.3
+navigation:
+  source: explicit_route_graph
+  certified_clearance_radius_m: 0.35
+  waypoints:
+    start: {x: 0.0, y: 0.0}
+    goal: {x: 1.0, y: 0.0}
+  edges: [[start, goal]]
+objects:
+  parcel: {x: 0.25, y: 0.35, z: 0.15}

@@ -1,12 +1,14 @@
 """Single-threaded navigation state machine driven by a fixed logical tick."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from math import atan2, dist, isfinite, pi, tau
 
-from .world import EPSILON, Event, World, XY
+from .world import EPSILON, Event, World, XY, XYZ, on_segment
 
 STEP = 0.1
+MANIPULATION_REACH = 0.75
+TASK_TICKS = {"GAZE": 10, "PICK": 20, "PLACE": 20}
 
 
 def normalize(yaw: float) -> float:
@@ -19,6 +21,8 @@ class Action:
     points: tuple[XY, ...] = ()
     invalid: str = ""
     object_id: str = ""
+    robot_point: XYZ | None = None
+    target: XYZ | None = None
 
 
 @dataclass(frozen=True)
@@ -42,7 +46,8 @@ class Result:
 
 class Simulation:
     def __init__(self, world: World, events: tuple[Event, ...] = ()):
-        self.world = world
+        # Closures belong to this attempt, even when scenarios share the same layout.
+        self.world = replace(world, blocked=set(world.blocked))
         self.point = world.robot.initial
         self.yaw = normalize(world.robot.yaw)
         self.events = iter(events)
@@ -61,6 +66,10 @@ class Simulation:
         self.stopped_tick: int | None = None
         self.disturbance_tick: int | None = None
         self.edge_blocked_at: dict = {}
+        self.objects = dict(world.objects)
+        self.held_object: str | None = None
+        self.inspected: set[str] = set()
+        self.occupied_edge = None
 
     def submit(self, plan: Plan) -> None:
         reason = ""
@@ -88,8 +97,10 @@ class Simulation:
 
     def _reset_action(self) -> None:
         self.waypoint = 0
+        self.task_ticks = 0
         self.reached: list[XY] = []
         self.validated = False
+        self.route = []
 
     def _complete(self, status: str, detail: str) -> None:
         plan = self.active
@@ -110,22 +121,98 @@ class Simulation:
         self.cancel("prior_action_failed")
 
     def _validate(self, action: Action) -> str:
-        if action.kind != "FOLLOW":
+        if action.kind not in ("FOLLOW", "GAZE", "PICK", "PLACE"):
             return "unsupported_action"
         if action.invalid:
             return action.invalid
+        if action.kind != "FOLLOW":
+            return self._validate_task(action)
         if not action.points:
             return "empty_path"
         if any(not all(map(isfinite, point)) for point in action.points):
             return "non_finite_path"
+        occupied = self.occupied_edge
         for start, goal in pairwise((self.point, *action.points)):
-            if start != goal and self.world.adjacent_segment(start, goal) is None:
+            if start == goal:
+                self.route.append(None)
+                continue
+            edge = occupied if occupied is not None else self.world.adjacent_segment(start, goal)
+            if edge is None:
                 return "non_traversable_path"
+            left, right = (self.world.waypoints[name] for name in edge)
+            if not on_segment(goal, left, right):
+                return "non_traversable_path"
+            occupied = None if goal in (left, right) else edge
+            self.route.append(edge)
         return ""
 
-    def step(self) -> None:
-        if self.active is None:
+    def _validate_task(self, action: Action) -> str:
+        if action.target is None or action.robot_point is None:
+            return "invalid_target"
+        if not all(map(isfinite, (*action.target, *action.robot_point))):
+            return "invalid_target"
+        if action.kind == "GAZE":
+            return ""
+        if not action.object_id:
+            return "missing_object_id"
+        if dist(self.point, action.robot_point[:2]) > self.world.robot.tolerance:
+            return "robot_off_action_pose"
+        if dist((*self.point, self.elevation), action.target) > MANIPULATION_REACH:
+            return "object_out_of_reach"
+        if action.kind == "PLACE":
+            return "" if self.held_object == action.object_id else "object_not_held"
+        if self.held_object is not None:
+            return "gripper_occupied"
+        if action.object_id not in self.objects:
+            return "unknown_object"
+        if dist(self.objects[action.object_id], action.target) > self.world.robot.tolerance:
+            return "object_target_mismatch"
+        return ""
+
+    @property
+    def elevation(self) -> float:
+        return self.world.elevation(self.point, self.occupied_edge)
+
+    def _advance_task(self, action: Action) -> None:
+        if action.kind == "GAZE":
+            dx, dy = action.target[0] - self.point[0], action.target[1] - self.point[1]
+            if dist(self.point, action.target[:2]) > EPSILON:
+                turn = normalize(atan2(dy, dx) - self.yaw)
+                limit = self.world.robot.angular_speed * STEP
+                self.yaw = normalize(self.yaw + max(-limit, min(turn, limit)))
+                if abs(turn) > EPSILON:
+                    return
+
+        self.task_ticks += 1
+        if self.task_ticks < TASK_TICKS[action.kind]:
             return
+
+        if action.kind == "GAZE":
+            if action.object_id:
+                self.inspected.add(action.object_id)
+            self._complete("SUCCESS", "inspection_completed")
+        elif action.kind == "PICK":
+            self.held_object = action.object_id
+            del self.objects[action.object_id]
+            self._complete("SUCCESS", "object_picked")
+        else:
+            self.objects[action.object_id] = action.target
+            self.held_object = None
+            self._complete("SUCCESS", "object_placed")
+
+    def step(self) -> None:
+        action = self._begin_step()
+        if action is None:
+            return
+        if action.kind != "FOLLOW":
+            self._advance_task(action)
+            return
+        if not self._mark_waypoints(action):
+            self._follow(action)
+
+    def _begin_step(self) -> Action | None:
+        if self.active is None:
+            return None
         self.tick += 1
         while self.next_event is not None and self.next_event.tick == self.tick:
             event = self.next_event
@@ -143,13 +230,13 @@ class Simulation:
             if reason:
                 self.invalid += 1
                 self.fail(reason)
-                return
+                return None
             self.validated = True
-        if self._mark_waypoints(action):
-            return
+        return action
 
+    def _follow(self, action: Action) -> None:
         goal = action.points[self.waypoint]
-        edge = self.world.adjacent_segment(self.point, goal)
+        edge = self.route[self.waypoint]
         if edge in self.world.blocked:
             self.prevented += 1
             self.stopped_tick = self.tick
@@ -169,12 +256,14 @@ class Simulation:
         candidate = goal if step == remaining else (
             self.point[0] + step * dx / remaining, self.point[1] + step * dy / remaining
         )
-        if self.world.adjacent_segment(self.point, candidate) is None:
+        left, right = (self.world.waypoints[name] for name in edge)
+        if not on_segment(candidate, left, right):
             self.prevented += 1
             self.fail("non_traversable_increment")
             return
         self.distance += dist(self.point, candidate)
         self.point = candidate
+        self.occupied_edge = None if candidate in (left, right) else edge
         self._mark_waypoints(action)
 
     def _mark_waypoints(self, action: Action) -> bool:

@@ -1,6 +1,7 @@
 """Load and validate a Spark-DSG belief snapshot without modifying world truth."""
 
 import hashlib
+import json
 import re
 from math import dist, isfinite
 from pathlib import Path
@@ -10,13 +11,40 @@ from .scenario_schema import InputError, load_world
 POSITION_TOLERANCE_M = 0.02
 
 
+def check_snapshot_path(path: Path):
+    if path.suffix != ".json" or not path.is_file():
+        raise InputError(f"{path}: expected a readable Spark-DSG .json file")
+
+
+def snapshot_checksum(path: Path) -> str:
+    check_snapshot_path(path)
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read_snapshot_json(path: Path) -> tuple[dict, str]:
+    check_snapshot_path(path)
+    raw = path.read_bytes()
+    try:
+        snapshot = json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        raise InputError(f"{path}: invalid Spark-DSG JSON: {error}") from error
+    if (
+        not isinstance(snapshot, dict)
+        or not isinstance(snapshot.get("SPARK_DSG_header"), dict)
+        or not isinstance(snapshot.get("layer_names"), dict)
+        or not isinstance(snapshot.get("nodes"), list)
+        or not snapshot["nodes"]
+        or not isinstance(snapshot.get("edges"), list)
+    ):
+        raise InputError(f"{path}: expected a nonempty Spark-DSG snapshot")
+    return snapshot, hashlib.sha256(raw).hexdigest()
+
+
 def load_snapshot(path: Path):
     import spark_dsg
 
-    if path.suffix != ".json" or not path.is_file():
-        raise InputError(f"{path}: expected a readable Spark-DSG .json file")
-    with path.open("rb") as stream:
-        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    checksum = snapshot_checksum(path)
     try:
         graph = spark_dsg.DynamicSceneGraph.load(str(path))
     except (ValueError, RuntimeError) as error:
@@ -61,5 +89,7 @@ def validate_world_binding(graph, world_data: dict, layer_name: str) -> None:
         position = tuple(map(float, node.attributes.position))
         if not all(map(isfinite, position)) or dist(xy, position[:2]) > POSITION_TOLERANCE_M:
             raise InputError(f"{name}: world XY does not match graph node {raw}")
-    if not any(bindings <= set(component) for component in layer.connected_components()):
+    if world_data["navigation"]["source"] == "explicit_route_graph" and not any(
+        bindings <= set(component) for component in layer.connected_components()
+    ):
         raise InputError(f"bound graph nodes must be connected in {layer_name}")

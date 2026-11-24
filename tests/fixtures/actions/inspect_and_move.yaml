@@ -1,0 +1,17 @@
+schema_version: 1
+plan_id: inspect-and-move
+actions:
+  - action_type: GAZE
+    object_id: parcel
+    robot_point: {x: 0.0, y: 0.0, z: 0.0}
+    target: {x: 0.25, y: 0.35, z: 0.15}
+  - action_type: PICK
+    object_id: parcel
+    robot_point: {x: 0.0, y: 0.0, z: 0.0}
+    target: {x: 0.25, y: 0.35, z: 0.15}
+  - action_type: FOLLOW
+    path: [{x: 0.0, y: 0.0}, {x: 1.0, y: 0.0}]
+  - action_type: PLACE
+    object_id: parcel
+    robot_point: {x: 1.0, y: 0.0, z: 0.0}
+    target: {x: 1.25, y: 0.35, z: 0.15}

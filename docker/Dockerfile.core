@@ -1,152 +1,221 @@
 # syntax=docker/dockerfile:1.7
 FROM ros:jazzy-ros-core-noble AS base
-ENV ROS_WS=/opt/spark_nav_ws \
+ENV ROS_MSGS_WS=/opt/spark_msgs_ws \
+    ROS_WS=/opt/spark_nav_ws \
     SIM_ROOT=/home/spark/spark-3dsg-navigation-sim \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-FROM base AS resolver
+FROM base AS vcs-tools
 RUN apt-get update && apt-get install -y --no-install-recommends git python3-vcstool python3-yaml \
     && rm -rf /var/lib/apt/lists/*
+
+FROM vcs-tools AS resolver
 COPY scripts/shell/lock_dependencies.sh /tmp/lock_dependencies.sh
 
-FROM resolver AS sources
-COPY dependencies/locks/v1.lock.repos /tmp/v1.lock.repos
-COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
-RUN bash /tmp/bootstrap_dependencies.sh /upstream /tmp/v1.lock.repos
-
-FROM base AS dependencies
+FROM vcs-tools AS build-tools
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential python3-colcon-common-extensions python3-rosdep \
     && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
-    && rosdep update --rosdistro jazzy
-COPY --from=sources /upstream/spot_tools/robot_executor_interface/robot_executor_msgs /upstream/spot_tools/robot_executor_interface/robot_executor_msgs
-COPY src/spark_navigation_sim/package.xml ${ROS_WS}/src/spark_navigation_sim/package.xml
-RUN rosdep install -y --ignore-src --rosdistro jazzy -t build -t buildtool -t build_export -t buildtool_export -t exec \
-      --from-paths /upstream/spot_tools/robot_executor_interface/robot_executor_msgs "${ROS_WS}/src" \
+    && rosdep update --rosdistro jazzy \
     && rm -rf /var/lib/apt/lists/*
-
-FROM dependencies AS builder
-COPY src ${ROS_WS}/src
-COPY scripts/shell/build_workspace.sh /tmp/build_workspace.sh
-RUN bash /tmp/build_workspace.sh
-
-FROM base AS runtime
-ARG HOST_UID=1000
-ARG HOST_GID=1000
-# Noble can ship an ubuntu account at UID 1000. Give that UID one login name.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3-pytest python3-yaml ros-jazzy-tf2-ros-py ros-jazzy-visualization-msgs \
-      ros-jazzy-rmw-fastrtps-cpp ros-jazzy-ros2launch ros-jazzy-nav-msgs \
-      ros-jazzy-rosidl-default-runtime \
-    && rm -rf /var/lib/apt/lists/* \
-    && test "${HOST_UID}" -gt 0 && test "${HOST_GID}" -gt 0 \
-    && if [ "$(id -u ubuntu 2>/dev/null || true)" = "${HOST_UID}" ]; then userdel ubuntu; fi \
-    && (getent group "${HOST_GID}" >/dev/null || groupadd -g "${HOST_GID}" spark) \
-    && useradd -u "${HOST_UID}" -g "${HOST_GID}" -m -s /bin/bash spark \
-    && install -d -o "${HOST_UID}" -g "${HOST_GID}" /home/spark/data /home/spark/output /home/spark/.ros
-COPY --from=builder ${ROS_WS}/install ${ROS_WS}/install
-COPY . ${SIM_ROOT}
-WORKDIR ${SIM_ROOT}
-ENV HOME=/home/spark
-USER spark
-RUN test "$(id -un)" = spark && test "$(id -u)" = "${HOST_UID}" && test "$(id -g)" = "${HOST_GID}" \
-    && bash docker/ros_entrypoint.sh ros2 pkg prefix robot_executor_msgs \
-    && bash docker/ros_entrypoint.sh ros2 pkg prefix spark_navigation_sim \
-    && bash docker/ros_entrypoint.sh python3 -c 'from robot_executor_msgs.msg import ActionResultMsg; import tf2_ros; assert ActionResultMsg.STATUS_PREEMPTED == "PREEMPTED"'
-ENTRYPOINT ["/bin/bash", "docker/ros_entrypoint.sh"]
-CMD ["bash"]
-
-FROM resolver AS graph-sources
-COPY dependencies/locks/graph.lock.repos /tmp/graph.lock.repos
 COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
+
+FROM build-tools AS messages-builder
+COPY dependencies/locks/v1.lock.repos /tmp/v1.lock.repos
+RUN bash /tmp/bootstrap_dependencies.sh /upstream /tmp/v1.lock.repos
+RUN apt-get update \
+    && rosdep install -y --ignore-src --rosdistro jazzy -t build -t buildtool -t build_export -t buildtool_export -t exec \
+         --from-paths /upstream/spot_tools/robot_executor_interface/robot_executor_msgs \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR ${ROS_MSGS_WS}
+RUN source /opt/ros/jazzy/setup.bash \
+    && colcon build --merge-install \
+         --base-paths /upstream/spot_tools/robot_executor_interface/robot_executor_msgs \
+         --cmake-args -DBUILD_TESTING=OFF
+
+FROM build-tools AS graph-builder
+COPY dependencies/locks/graph.lock.repos /tmp/graph.lock.repos
 RUN bash /tmp/bootstrap_dependencies.sh /graph-src /tmp/graph.lock.repos
 
-FROM dependencies AS graph-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libeigen3-dev nlohmann-json3-dev pybind11-dev python3-dev ros-jazzy-ament-cmake-python \
+    && rosdep install -y --ignore-src --rosdistro jazzy -t build -t buildtool -t build_export -t buildtool_export -t exec \
+         --from-paths /graph-src/hydra/hydra_msgs \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=graph-sources /graph-src/spark_dsg /graph-src/spark_dsg
-COPY --from=graph-sources /graph-src/hydra/hydra_msgs /graph-src/hydra_msgs
 WORKDIR /opt/spark_graph_ws
 RUN source /opt/ros/jazzy/setup.bash \
-    && colcon list --base-paths /graph-src/spark_dsg /graph-src/hydra_msgs \
-    && CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --parallel-workers 2 --merge-install --base-paths /graph-src/spark_dsg /graph-src/hydra_msgs \
+    && colcon list --base-paths /graph-src/spark_dsg /graph-src/hydra/hydra_msgs \
+    && CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --parallel-workers 2 --merge-install --base-paths /graph-src/spark_dsg /graph-src/hydra/hydra_msgs \
          --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
          -DPYTHON_INSTALL_DIR=lib/python3.12/site-packages \
          -DBUILD_SHARED_LIBS=OFF -DSPARK_DSG_BUILD_EXAMPLES=OFF -DSPARK_DSG_BUILD_ZMQ=OFF
 
-FROM runtime AS graph
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends python3-numpy python3-shapely \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=graph-builder /opt/spark_graph_ws/install /opt/spark_graph_ws/install
-COPY --from=graph-sources /graph-src/spark_dsg/LICENSE /usr/share/doc/spark_dsg/LICENSE
-COPY --from=graph-sources /graph-src/hydra/LICENSE /usr/share/doc/hydra_msgs/LICENSE
-ENV GRAPH_WS=/opt/spark_graph_ws \
-    PYTHONPATH=/opt/spark_graph_ws/install/lib/python3.12/site-packages
-USER spark
-RUN bash docker/ros_entrypoint.sh ros2 pkg prefix hydra_msgs \
-    && bash docker/ros_entrypoint.sh python3 -c 'from hydra_msgs.msg import DsgUpdate; from spark_dsg import DynamicSceneGraph; assert DynamicSceneGraph().to_binary()'
-
-FROM runtime AS core
-
-FROM resolver AS planner-sources
+FROM graph-builder AS planner-builder
 COPY dependencies/locks/planner.lock.repos /tmp/planner.lock.repos
-COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
 RUN bash /tmp/bootstrap_dependencies.sh /planner-src /tmp/planner.lock.repos
 COPY patches/omniplanner-python312-generic-inference.patch /tmp/omniplanner.patch
 RUN mkdir /planner-patched \
     && cp -a /planner-src/omniplanner/omniplanner /planner-patched/omniplanner \
     && cd /planner-patched && git apply /tmp/omniplanner.patch
 
-FROM graph-builder AS planner-builder
-COPY --from=builder /opt/spark_nav_ws/install /opt/spark_nav_ws/install
-COPY --from=planner-sources /planner-src/omniplanner/omniplanner_msgs /planner-src/omniplanner_msgs
-COPY --from=planner-sources /planner-src/omniplanner/omniplanner_ros /planner-src/omniplanner_ros
-COPY --from=planner-sources /planner-src/ros_system_monitor/ros_system_monitor_msgs /planner-src/ros_system_monitor_msgs
+COPY --from=messages-builder /opt/spark_msgs_ws/install /opt/spark_msgs_ws/install
 WORKDIR /opt/spark_planner_ws
 RUN source /opt/ros/jazzy/setup.bash \
-    && source "${ROS_WS}/install/local_setup.bash" \
+    && source /opt/spark_msgs_ws/install/local_setup.bash \
     && source /opt/spark_graph_ws/install/local_setup.bash \
-    && colcon list --base-paths /planner-src \
-    && colcon build --merge-install --base-paths /planner-src --cmake-args -DBUILD_TESTING=OFF
+    && colcon build --merge-install --base-paths \
+         /planner-src/omniplanner/omniplanner_msgs /planner-src/omniplanner/omniplanner_ros \
+         /planner-src/ros_system_monitor/ros_system_monitor_msgs --cmake-args -DBUILD_TESTING=OFF
 
-FROM dependencies AS solver-builder
-COPY --from=planner-sources /planner-src/fast_downward /opt/fast-downward
-WORKDIR /opt/fast-downward
+WORKDIR /planner-src/fast_downward
 RUN python3 build.py -j2
 
-FROM graph AS planner
-USER root
+FROM graph-builder AS visualization-builder
+COPY dependencies/locks/visualization.lock.repos /tmp/visualization.lock.repos
+RUN bash /tmp/bootstrap_dependencies.sh /visualization-src /tmp/visualization.lock.repos
+
+# Kimera-PGMO's CMake requires PCL, which its package manifest omits.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3-networkx python3-parse python3-ruamel.yaml python3-scipy python3-venv \
-      ros-jazzy-tf-transformations \
+      libcli11-dev libgflags-dev libgoogle-glog-dev libpcl-dev qtbase5-dev \
     && rm -rf /var/lib/apt/lists/*
+RUN mkdir /viz-packages && cp -a \
+      /visualization-src/spot_description/spot_description /graph-src/hydra/hydra_visualizer \
+      /visualization-src/config_utilities /visualization-src/ianvs/ianvs /visualization-src/kimera_pgmo \
+      /visualization-src/kimera_rpgo /visualization-src/pose_graph_tools /visualization-src/spatial_hash \
+      /viz-packages
+WORKDIR /opt/spark_visualization_ws
+RUN source /opt/ros/jazzy/setup.bash \
+    && source /opt/spark_graph_ws/install/local_setup.bash \
+    && apt-get update \
+    && rosdep install -y --ignore-src --rosdistro jazzy --skip-keys "hydra_msgs spark_dsg" \
+         --from-paths /viz-packages -t build -t buildtool -t build_export -t buildtool_export -t exec \
+    && rm -rf /var/lib/apt/lists/* \
+    && CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --merge-install --parallel-workers 2 \
+         --base-paths /viz-packages --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+
+# Install runtime dependencies before adding either local package or repository files.
+FROM base AS runtime-dependencies
+RUN --mount=from=visualization-builder,source=/viz-packages,target=/tmp/visualization-src,ro \
+    apt-get update && apt-get install -y --no-install-recommends \
+      python3-pytest python3-rich python3-yaml ros-jazzy-tf2-ros-py ros-jazzy-visualization-msgs \
+      ros-jazzy-rmw-fastrtps-cpp ros-jazzy-ros2launch ros-jazzy-nav-msgs ros-jazzy-rosidl-default-runtime \
+      python3-numpy python3-shapely python3-networkx python3-parse python3-ruamel.yaml python3-scipy python3-venv \
+      ros-jazzy-tf-transformations ros-jazzy-rviz2 \
+      libgl1-mesa-dri libgoogle-glog0v6t64 libpcl-common1.14 libpcl-kdtree1.14 libpcl-octree1.14 python3-rosdep \
+    && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
+    && rosdep update --rosdistro jazzy \
+    && rosdep install -y --ignore-src --rosdistro jazzy --skip-keys "hydra_msgs spark_dsg" \
+         --from-paths /tmp/visualization-src -t exec \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=messages-builder /opt/spark_msgs_ws/install /opt/spark_msgs_ws/install
+COPY --from=graph-builder /opt/spark_graph_ws/install /opt/spark_graph_ws/install
+COPY --from=graph-builder /graph-src/spark_dsg/LICENSE /usr/share/doc/spark_dsg/LICENSE
+COPY --from=graph-builder /graph-src/hydra/LICENSE /usr/share/doc/hydra_msgs/LICENSE
+ENV GRAPH_WS=/opt/spark_graph_ws \
+    PYTHONPATH=/opt/spark_graph_ws/install/lib/python3.12/site-packages
 COPY dependencies/planner.requirements.txt /tmp/planner.requirements.txt
 RUN python3 -m venv --system-site-packages /opt/planner-env \
     && /opt/planner-env/bin/pip install --no-deps --no-cache-dir --only-binary=:all: -r /tmp/planner.requirements.txt
 COPY --from=planner-builder /opt/spark_planner_ws/install /opt/spark_planner_ws/install
-COPY --from=solver-builder /opt/fast-downward/builds/release/bin /opt/fast-downward/builds/release/bin
-COPY --from=planner-sources /planner-src/fast_downward/driver /opt/fast-downward/driver
-COPY --from=planner-sources /planner-src/fast_downward/fast-downward.py /opt/fast-downward/fast-downward.py
-COPY --from=planner-sources /planner-src/fast_downward/LICENSE.md /opt/fast-downward/LICENSE.md
-COPY scripts/shell/fast-downward /usr/local/bin/fast-downward
-COPY --from=planner-sources /planner-patched/omniplanner/src /opt/planner/omniplanner
-COPY --from=planner-sources /planner-src/spark_config/src /opt/planner/spark_config
-COPY --from=planner-sources /planner-src/spark_config/LICENSE /usr/share/doc/spark-config/LICENSE
-COPY --from=planner-sources /planner-src/nlu_interface/nlu_interface/src /opt/planner/nlu_interface
-COPY --from=sources /upstream/spot_tools/robot_executor_interface/robot_executor_interface/src /opt/planner/robot_executor_interface
-COPY --from=sources /upstream/spot_tools/robot_executor_interface/robot_executor_interface_ros/src /opt/planner/robot_executor_interface_ros
-COPY --from=sources /upstream/spot_tools/spot_tools_ros/src/spot_tools_ros/__init__.py /opt/planner/spot_utils/spot_tools_ros/__init__.py
-COPY --from=sources /upstream/spot_tools/spot_tools_ros/src/spot_tools_ros/utils.py /opt/planner/spot_utils/spot_tools_ros/utils.py
+COPY --from=planner-builder /planner-src/fast_downward/builds/release/bin /opt/fast-downward/builds/release/bin
+COPY --from=planner-builder /planner-src/fast_downward/driver /opt/fast-downward/driver
+COPY --from=planner-builder /planner-src/fast_downward/fast-downward.py /opt/fast-downward/fast-downward.py
+COPY --from=planner-builder /planner-src/fast_downward/LICENSE.md /opt/fast-downward/LICENSE.md
+COPY --from=planner-builder /planner-patched/omniplanner/src /opt/planner/omniplanner
+COPY --from=planner-builder /planner-src/spark_config/src /opt/planner/spark_config
+COPY --from=planner-builder /planner-src/spark_config/LICENSE /usr/share/doc/spark-config/LICENSE
+COPY --from=planner-builder /planner-src/nlu_interface/nlu_interface/src /opt/planner/nlu_interface
+COPY --from=messages-builder /upstream/spot_tools/robot_executor_interface/robot_executor_interface/src /opt/planner/robot_executor_interface
+COPY --from=messages-builder /upstream/spot_tools/robot_executor_interface/robot_executor_interface_ros/src /opt/planner/robot_executor_interface_ros
+COPY --from=messages-builder /upstream/spot_tools/spot_tools_ros/src/spot_tools_ros/__init__.py /opt/planner/spot_utils/spot_tools_ros/__init__.py
+COPY --from=messages-builder /upstream/spot_tools/spot_tools_ros/src/spot_tools_ros/utils.py /opt/planner/spot_utils/spot_tools_ros/utils.py
 ENV PLANNER_WS=/opt/spark_planner_ws \
     PATH=/opt/planner-env/bin:${PATH} \
     PYTHONPATH=/opt/planner-env/lib/python3.12/site-packages:/opt/planner/omniplanner:/opt/planner/spark_config:/opt/planner/nlu_interface:/opt/planner/robot_executor_interface:/opt/planner/robot_executor_interface_ros:/opt/planner/spot_utils:${PYTHONPATH}
-USER spark
-RUN bash docker/ros_entrypoint.sh python3 -c 'from omniplanner_ros.omniplanner_node import OmniPlannerRos; from omniplanner_msgs.msg import PddlGoalMsg; import numpy; assert int(numpy.__version__.split(".")[0]) < 2' \
-    && bash docker/ros_entrypoint.sh python3 -c 'from omniplanner.core.wrappers import RobotWrapper, SymbolicContext; value = RobotWrapper("hilbert", 1); assert isinstance(SymbolicContext({}, value), SymbolicContext[RobotWrapper[int]])' \
-    && fast-downward --help >/dev/null
+COPY --from=visualization-builder /opt/spark_visualization_ws/install /opt/spark_visualization_ws/install
+COPY --from=visualization-builder /visualization-src/spot_description/LICENSE /usr/share/doc/spot_description/LICENSE
+COPY --from=visualization-builder /visualization-src/config_utilities/LICENSE /usr/share/doc/config_utilities/LICENSE
+COPY --from=visualization-builder /visualization-src/ianvs/LICENSE /usr/share/doc/ianvs/LICENSE
+COPY --from=visualization-builder /visualization-src/kimera_pgmo/LICENSE /usr/share/doc/kimera_pgmo/LICENSE
+COPY --from=visualization-builder /visualization-src/kimera_rpgo/package.xml /usr/share/doc/kimera_rpgo/package.xml
+COPY --from=visualization-builder /visualization-src/pose_graph_tools/LICENSE.BSD /usr/share/doc/pose_graph_tools/LICENSE
+COPY --from=visualization-builder /visualization-src/spatial_hash/LICENSE /usr/share/doc/spatial_hash/LICENSE
+ENV VISUALIZATION_WS=/opt/spark_visualization_ws \
+    RVIZ_PANEL_WS=/opt/spark_rviz_ready_ws
+ARG HOST_UID=1000
+ARG HOST_GID=1000
+# Noble can ship an ubuntu account at UID 1000. Give that UID one login name.
+RUN test "${HOST_UID}" -gt 0 && test "${HOST_GID}" -gt 0 \
+    && if [ "$(id -u ubuntu 2>/dev/null || true)" = "${HOST_UID}" ]; then userdel ubuntu; fi \
+    && (getent group "${HOST_GID}" >/dev/null || groupadd -g "${HOST_GID}" spark) \
+    && useradd -u "${HOST_UID}" -g "${HOST_GID}" -m -s /bin/bash spark \
+    && install -d -o "${HOST_UID}" -g "${HOST_GID}" /home/spark/data /home/spark/output /home/spark/.ros
+WORKDIR ${SIM_ROOT}
+ENV HOME=/home/spark
+ENTRYPOINT ["/bin/bash", "/usr/local/bin/spark-ros-entrypoint"]
+CMD ["bash"]
 
-FROM runtime AS default
+FROM runtime-dependencies AS physics-dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ros-jazzy-ros-gz-sim ros-jazzy-ros-gz-bridge ros-jazzy-gz-ros2-control \
+      ros-jazzy-position-controllers ros-jazzy-joint-state-broadcaster \
+    && rm -rf /var/lib/apt/lists/*
+
+# The local packages have their own overlays so their edits never trigger upstream builds.
+FROM messages-builder AS app-builder
+WORKDIR ${ROS_WS}
+COPY src/spark_navigation_sim/package.xml src/spark_navigation_sim/package.xml
+RUN apt-get update \
+    && source /opt/ros/jazzy/setup.bash \
+    && source "${ROS_MSGS_WS}/install/local_setup.bash" \
+    && rosdep install -y --ignore-src --rosdistro jazzy --skip-keys robot_executor_msgs \
+         --from-paths src -t build -t buildtool -t build_export -t buildtool_export -t exec \
+    && rm -rf /var/lib/apt/lists/*
+COPY src/spark_navigation_sim src/spark_navigation_sim
+COPY scripts/shell/build_workspace.sh /tmp/build_workspace.sh
+RUN bash /tmp/build_workspace.sh
+
+FROM visualization-builder AS panel-builder
+WORKDIR /opt/spark_rviz_ready_ws
+COPY visualization/spark_rviz_ready src/spark_rviz_ready
+RUN source /opt/ros/jazzy/setup.bash \
+    && colcon build --merge-install --base-paths src \
+         --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+
+FROM runtime-dependencies AS core
+COPY --link --from=app-builder /opt/spark_nav_ws/install /opt/spark_nav_ws/install
+COPY --link --from=panel-builder /opt/spark_rviz_ready_ws/install /opt/spark_rviz_ready_ws/install
+COPY --link docker/ros_entrypoint.sh /usr/local/bin/spark-ros-entrypoint
+COPY --link scripts/shell/fast-downward /usr/local/bin/fast-downward
+USER spark
+RUN test "$(id -un)" = spark && test "$(id -u)" = "${HOST_UID}" && test "$(id -g)" = "${HOST_GID}" \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix robot_executor_msgs \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix spark_navigation_sim \
+    && bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from robot_executor_msgs.msg import ActionResultMsg; import tf2_ros; assert ActionResultMsg.STATUS_PREEMPTED == "PREEMPTED"' \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix rviz2 \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix spark_rviz_ready \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix kimera_pgmo_rviz \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix hydra_visualizer \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 run xacro xacro \
+         "${VISUALIZATION_WS}/install/share/spot_description/urdf/spot.urdf.xacro" >/dev/null \
+    && ! bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix ros_gz_sim >/dev/null 2>&1 \
+    && ! bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix gz_ros2_control >/dev/null 2>&1
+RUN bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix hydra_msgs \
+    && bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from hydra_msgs.msg import DsgUpdate; from spark_dsg import DynamicSceneGraph; assert DynamicSceneGraph().to_binary()'
+RUN bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from omniplanner_ros.omniplanner_node import OmniPlannerRos; from omniplanner_msgs.msg import PddlGoalMsg; import numpy; assert int(numpy.__version__.split(".")[0]) < 2' \
+    && bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from omniplanner.core.wrappers import RobotWrapper, SymbolicContext; value = RobotWrapper("hilbert", 1); assert isinstance(SymbolicContext({}, value), SymbolicContext[RobotWrapper[int]])' \
+    && fast-downward --help >/dev/null
+COPY --link . ${SIM_ROOT}
+
+FROM physics-dependencies AS full
+COPY --link --from=app-builder /opt/spark_nav_ws/install /opt/spark_nav_ws/install
+COPY --link --from=panel-builder /opt/spark_rviz_ready_ws/install /opt/spark_rviz_ready_ws/install
+COPY --link docker/ros_entrypoint.sh /usr/local/bin/spark-ros-entrypoint
+COPY --link scripts/shell/fast-downward /usr/local/bin/fast-downward
+USER spark
+RUN bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix gz_ros2_control \
+    && bash /usr/local/bin/spark-ros-entrypoint ros2 run xacro xacro \
+         "${VISUALIZATION_WS}/install/share/spot_description/urdf/spot.urdf.xacro" arm:=true >/dev/null
+COPY --link . ${SIM_ROOT}

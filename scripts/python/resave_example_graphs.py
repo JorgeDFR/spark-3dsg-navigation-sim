@@ -6,7 +6,7 @@ from tempfile import mkdtemp
 
 import spark_dsg
 
-INPUT = Path("/home/spark/data/examples")
+INPUT = Path("/home/spark/data/scenes/examples")
 OUTPUT = Path("/home/spark/output")
 FILES = (
     "mit_courtyard_ade20k_full_dsg_with_mesh.json",

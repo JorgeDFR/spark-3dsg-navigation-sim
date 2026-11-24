@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile
 from robot_executor_msgs.msg import ActionDoneMsg, ActionResultMsg, ActionSequenceMsg
 from tf2_ros import Buffer, TransformListener
 
@@ -36,7 +37,7 @@ def drain(node, duration=0.3):
 def live(tmp_path):
     with (tmp_path / "executor.log").open("w+") as log:
         with subprocess.Popen(
-            ["ros2", "run", "spark_navigation_sim", "executor", "scenarios/static_follow.yaml"],
+            ["ros2", "run", "spark_navigation_sim", "executor", "tests/fixtures/scenarios/static_follow.yaml"],
             cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         ) as process:
             rclpy.init(args=[])
@@ -46,7 +47,7 @@ def live(tmp_path):
                 results = []
                 done = []
                 result_sub = node.create_subscription(
-                    ActionResultMsg, f"{PREFIX}/action_result", results.append, 10
+                    ActionResultMsg, f"{PREFIX}/action_result", results.append, QoSProfile(history=HistoryPolicy.KEEP_ALL)
                 )
                 done_sub = node.create_subscription(ActionDoneMsg, "/action_done", done.append, 10)
                 buffer = Buffer()
@@ -80,7 +81,7 @@ def send(node, publisher, plan, frame="hilbert/map"):
 def test_replacement_and_replay_have_one_terminal_result_per_action(live):
     node, publisher, results, done, buffer = live
     follow = Action("FOLLOW", ((1.0, 0.0), (1.0, 1.0)))
-    active = Plan("old", "hilbert", (follow, follow))
+    active = Plan("old", "hilbert", (follow,) * 12)
     send(node, publisher, active)
     send(node, publisher, active)
     send(node, publisher, Plan("foreign", "other", (follow,)))
@@ -93,13 +94,12 @@ def test_replacement_and_replay_have_one_terminal_result_per_action(live):
     assert not results
     replacement = Plan("new", "hilbert", (Action("FOLLOW", ((0.0, 0.0),)),))
     send(node, publisher, replacement)
-    spin_until(node, lambda: len(results) >= 3 and done)
+    spin_until(node, lambda: len(results) == len(active.actions) + 1 and done)
     send(node, publisher, active)
     send(node, publisher, replacement)
     drain(node)
     assert [(r.plan_id, r.robot_name, r.action_index, r.status) for r in results] == [
-        ("old", "hilbert", 0, ActionResultMsg.STATUS_PREEMPTED),
-        ("old", "hilbert", 1, ActionResultMsg.STATUS_PREEMPTED),
+        *(("old", "hilbert", index, ActionResultMsg.STATUS_PREEMPTED) for index in range(len(active.actions))),
         ("new", "hilbert", 0, ActionResultMsg.STATUS_SUCCESS),
     ]
     assert [(item.plan_id, item.success) for item in done] == [("new", True)]
@@ -109,11 +109,12 @@ def test_replacement_and_replay_have_one_terminal_result_per_action(live):
 
 @pytest.mark.parametrize(("kind", "frame", "detail"), [
     ("FOLLOW", "other/map", "invalid_frame"),
-    ("PICK", "hilbert/map", "unsupported_action"),
+    ("PICK", "hilbert/map", "missing_object_id"),
 ])
 def test_invalid_actions_emit_failure_without_moving(live, kind, frame, detail):
     node, publisher, results, done, buffer = live
-    send(node, publisher, Plan("invalid", "hilbert", (Action(kind, ((1.0, 0.0),)),)), frame)
+    action = Action(kind, ((1.0, 0.0),), robot_point=(0, 0, 0), target=(0, 0, 0))
+    send(node, publisher, Plan("invalid", "hilbert", (action,)), frame)
     spin_until(node, lambda: results and done)
     drain(node)
     assert [(r.plan_id, r.action_type, r.action_index, r.status, r.detail) for r in results] == [

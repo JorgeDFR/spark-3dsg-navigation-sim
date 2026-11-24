@@ -1,0 +1,14 @@
+schema_version: 1
+scenario_id: courtyard_diagonal_sweep
+dsg: ../../data/scenes/examples/mit_courtyard_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/courtyard.yaml
+initial_state:
+  robot_pose:
+    x: -3.3810510635375977
+    y: 3.1016695499420166
+    yaw: -0.4326461650977404
+max_duration_s: 100
+pddl_goal: >-
+  (and (visited-place p83730)
+       (visited-place p83729)
+       (at-place p5951))

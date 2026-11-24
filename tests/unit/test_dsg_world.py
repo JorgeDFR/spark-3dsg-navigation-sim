@@ -1,0 +1,112 @@
+from math import dist
+from pathlib import Path
+
+import pytest
+
+from spark_navigation_sim.domain.motion import Action, Plan, Simulation
+from spark_navigation_sim.io.scenario_schema import InputError, load_scenario, load_world, load_yaml
+from spark_navigation_sim.io.world_generation import generate, world_from_snapshot
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_generation_preserves_disconnected_topology_and_objects():
+    places = ord("P") << 56
+    obj = (ord("O") << 56) + 7
+    snapshot = {
+        "layer_names": {"MESH_PLACES": {"layer": 3, "partition": 1}, "OBJECTS": {"layer": 2, "partition": 0}},
+        "nodes": [
+            {"id": places + i, "layer": 3, "partition": 1, "attributes": {"position": xyz}}
+            for i, xyz in enumerate(([-1, 0, 1], [1, 0, 1], [0, -1, 2], [0, 1, 2], [2, 2, 3]))
+        ] + [
+            {"id": obj, "layer": 2, "attributes": {"position": [-0.5, 0, 1.05]}},
+        ],
+        "edges": [{"source": places + a, "target": places + b} for a, b in [(0, 1), (2, 3)]]
+        + [{"source": places + 2, "target": obj}],
+    }
+    data = world_from_snapshot(snapshot)
+    assert list(data["navigation"]["waypoints"]) == ["P0", "P1", "P2", "P3", "P4"]
+    assert data["navigation"]["edges"] == [["P0", "P1"], ["P2", "P3"]]
+    assert data["objects"] == {"o7": {"x": -0.5, "y": 0.0, "z": 1.05}}
+    assert "initial_pose" not in data["robot"]
+    world = load_world(data)
+    assert world.robot.initial == (-1, 0)
+    sim = Simulation(world)
+    sim.submit(Plan("invalid", "hilbert", (Action("FOLLOW", ((0, 0), (0, 1))),)))
+    sim.step()
+    assert sim.results[-1].detail == "non_traversable_path"
+    sim.submit(Plan("valid", "hilbert", (
+        Action("PICK", object_id="o7", robot_point=(-1, 0, 1), target=(-0.5, 0, 1.05)),
+        Action("FOLLOW", ((0, 0), (1, 0))),
+    )))
+    for _ in range(70):
+        sim.step()
+    assert [result.status for result in sim.results] == ["FAILED", "SUCCESS", "SUCCESS"]
+    assert sim.held_object == "o7"
+    assert "o7" in world.objects
+
+
+def test_generate_rejects_non_dsg_json(tmp_path):
+    path = tmp_path / "graph.json"
+    path.write_text("{}")
+    with pytest.raises(InputError, match="expected a nonempty Spark-DSG"):
+        generate(path)
+
+
+@pytest.mark.parametrize(("name", "statuses", "reason", "min_distance"), [
+    ("corridor_checkpoints", ("SUCCESS",) * 7, "waypoints_reached", 11),
+    ("corridor_closure", ("SUCCESS",) * 4 + ("FAILED",) + ("PREEMPTED",) * 2, "blocked_path", 6),
+    ("inspect_and_relocate", ("SUCCESS",) * 12, "inspection_completed", 9.5),
+])
+def test_bundled_validation_missions(name, statuses, reason, min_distance):
+    path = ROOT / "scenarios/validation" / f"{name}.yaml"
+    config = load_scenario(path)
+    physics = load_scenario(path, simulator="physics")
+    assert (physics.plan, physics.events) == (config.plan, config.events)
+    assert physics.world_data == config.world_data
+    sim = Simulation(config.world, config.events)
+    sim.submit(config.plan)
+    for _ in range(config.max_ticks):
+        if sim.active is None:
+            break
+        sim.step()
+    assert sim.active is None
+    assert sim.distance >= min_distance
+    assert tuple(result.status for result in sim.results) == statuses
+    terminal = next((result for result in sim.results if result.status == "FAILED"), sim.results[-1])
+    assert terminal.detail == reason
+    if name == "corridor_closure":
+        assert sim.point == config.plan.actions[3].points[-1]
+    if name == "inspect_and_relocate":
+        assert sim.inspected == {"o363", "o372", "o380"}
+        assert sim.held_object is None
+        placement = next(action for action in config.plan.actions if action.kind == "PLACE")
+        assert placement.target == config.plan.actions[-1].target
+        assert sim.objects["o380"] == config.plan.actions[-1].target
+        assert dist(sim.objects["o380"], config.world.objects["o380"]) > 0.5
+
+
+def test_scenario_can_generate_world_at_load_time(tmp_path):
+    scenario = tmp_path / "scenario.yaml"
+    scenario.write_text(
+        "schema_version: 1\nscenario_id: generated\nmax_duration_s: 12\ngenerate_world: true\n"
+        "initial_state:\n  robot_pose: {x: 1, y: 0, yaw: 1}\n"
+        f"dsg: {ROOT / 'data/scenes/scene_graph.json'}\n"
+        f"actions: {ROOT / 'tests/fixtures/actions/follow_route.yaml'}\n"
+    )
+    world = load_scenario(scenario).world
+    assert (world.robot.initial, world.robot.yaw) == ((1, 0), 1)
+    assert world.waypoints == {"P0": (0, 0), "P1": (1, 0), "P2": (1, 1), "P3": (0, 1)}
+    assert set(world.edges) == {("P0", "P1"), ("P0", "P3"), ("P1", "P2"), ("P2", "P3")}
+
+
+@pytest.mark.parametrize(("name", "pattern", "counts"), [
+    ("office", "uhumans*.json", (1472, 3859, 215)),
+    ("courtyard", "mit*.json", (571, 2387, 33)),
+])
+def test_bundled_exports_match_source_snapshots(name, pattern, counts):
+    path = next((ROOT / "data/scenes/examples").glob(pattern))
+    world, _ = generate(path)
+    navigation = world["navigation"]
+    assert (len(navigation["waypoints"]), len(navigation["edges"]), len(world["objects"])) == counts
+    assert world == load_yaml(ROOT / "data/worlds" / f"{name}.yaml")

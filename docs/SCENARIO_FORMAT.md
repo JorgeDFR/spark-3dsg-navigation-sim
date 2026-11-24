@@ -1,35 +1,93 @@
-# Executor-only scenario format
+# Create a scenario
 
-Each scenario is a version-1 YAML file. Its `world` and `actions` paths are relative to the scenario file, or absolute paths inside the container. `mode` is `executor_only`. A scenario declares an identifier, a nonnegative seed for provenance, a positive logical duration in seconds, an ordered event list, and an expected terminal status and detail. Execution uses no random draws. At a common tick, events apply in file order before motion.
+Start from a bundled mission and keep the copy in the same directory so its relative paths continue to work.
 
-The world declares one robot, start pose and speeds, circular footprint, goal tolerance, and a named planar route graph. The frame must be `<robot>/map`. `certified_clearance_radius_m` is the world author's guarantee of free clearance around the full length of each centerline and at its endpoints. The loader checks that clearance covers the robot footprint, all endpoints exist, and the start lies on an edge. Author junctions as waypoints. Split edges where an intermediate waypoint lies on a centerline.
+```bash
+cp scenarios/planning/office_corner_survey.yaml scenarios/planning/my_office_mission.yaml
+```
 
-The command file declares a plan ID and ordered FOLLOW paths using planar coordinates. Each successive pair of path positions, including the current pose to the first command, must lie on one explicit edge. Include the shared waypoint at every edge transition. Commands can start or end partway along an edge. The simulator drives to the supplied waypoint positions, a stricter condition than the configured tolerance. There is no automatic routing.
+Open the copy, set a new `scenario_id`, and edit the starting pose or goal. Then validate and run it.
 
-`block_edge` and `unblock_edge` target an undirected edge and carry a positive logical tick. Blocking closes that edge to further travel, including when the center of the robot is already on it. It leaves motion on incident open edges available from their shared waypoint. The world event log records previous and new block states. Core supports authored centerlines and explicit closures. Occupancy grids and semantic graph mappings require later profiles.
+```bash
+make validate SCENARIO=scenarios/planning/my_office_mission.yaml
+make run SCENARIO=scenarios/planning/my_office_mission.yaml VISUALIZATION=none
+```
 
-See [static fixture](../scenarios/static_follow.yaml), [blocked fixture](../scenarios/blocked_route.yaml), [world](../config/worlds/office_loop.yaml), and [command fixture](../examples/action_sequences/follow_route.yaml).
+`make validate` checks the input files and, for planning, the waypoint bindings. Run the mission to check that the planner can solve the goal and that the actions can execute.
 
+## Scenario fields
 
-## Worlds generated from a static DSG
+| Field | What to set |
+| --- | --- |
+| `schema_version` | `1` |
+| `scenario_id` | A name beginning with a letter. Use letters, digits, underscores, and hyphens. |
+| `dsg` | Path to a saved Spark-DSG JSON snapshot. |
+| `world` or `generate_world` | Choose one. Provide a world YAML path or set `generate_world: true`. |
+| `initial_state.robot_pose` | `{x, y, yaw}` in the world frame, with distances in meters and yaw in radians. Start on a traversable edge, including either endpoint. |
+| `initial_state.objects` | Optional XYZ positions keyed by object ID. These entries add or override positions from the world. |
+| `max_duration_s` | Positive simulation time budget in seconds. Allow time for turning, navigation, and task actions. |
+| `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
+| `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
+| `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
+| `events` | Optional timed edge closures and reopenings. |
+| `expected` | Optional expected `terminal_status` (`SUCCESS` or `FAILED`) and `reason`. By default, all actions must succeed. |
+| `seed` | Optional nonnegative integer recorded with the run. Defaults to `0`. |
 
-`make generate-world` selects the shortest eligible direct edge between
-distinct uppercase-`P` nodes in `MESH_PLACES`, breaking ties by node ID.
-Both endpoints must be within 8 cm of the requested floor and the edge must
-be 0.5–1.5 m long. One edge makes the expected shortest path unambiguous.
-The exporter retains the original XY coordinates and node IDs and validates
-the generated world against the selected graph layer.
+Relative input paths start at the directory containing the scenario YAML. Absolute paths must exist inside the container. Keep custom scenarios under `scenarios/` or refer to them by their absolute path on the data mount.
 
-Mesh mode uses a 0.30 m radius with a 0.02 m clearance margin and a 0.65 m
-height. Floor support must come from one connected component of triangles
-within the height band and with slopes of at most 15 degrees. The full
-swept footprint must lie in that component's projection. Other triangles
-within the robot's vertical band are checked as obstacles. The check
-conservatively uses each obstacle triangle's full XY projection. The model
-uses the reconstructed mesh and treats missing support as unknown. It provides
-no clearance evidence for objects absent from that reconstruction.
+## Use your own scene graph
 
-Idealized mode explicitly assumes the selected static graph edge is traversable.
-The output provenance records the selected mode and source hash. The planner
-still receives the full graph. The simulator enforces just the exported edge
-against the real emitted `FOLLOW`.
+Place the graph in the host data directory (`./data` by default). For example, `data/scenes/my_scene.json` is available inside the container as `/home/spark/data/scenes/my_scene.json`. Inspect it and export a world after building the core image.
+
+```bash
+make inspect DSG=/home/spark/data/scenes/my_scene.json
+make generate-world DSG=/home/spark/data/scenes/my_scene.json
+```
+
+The exporter prints the path to `world.yaml` under `output/worlds/dsg__*/` on the host. Open the file to find waypoint coordinates and edges. Copy it into the data directory to reuse it as an input, or set `generate_world: true` in the scenario to derive the world each time. Choose the start pose and route or goal to match the new world.
+
+World generation uses `MESH_PLACES` waypoints and their edges for traversal, and imports `OBJECTS` positions when available. Choose connected waypoints for your mission. Crossing edges in the XY projection connect only at shared waypoints. Each waypoint needs distinct XY coordinates. Traversal is idealized from the route graph. The rendered mesh is for viewing, so review edges for clearance before treating the route as physically feasible.
+
+To author a route by hand, use `navigation.source: explicit_route_graph` and list named waypoints and undirected edges. Split edges at junctions and at any intermediate waypoints. Set `certified_clearance_radius_m` to the free clearance you can guarantee around the route centerlines and endpoints. It must cover the robot's `footprint_radius_m`. Use `<robot>/map` as the world frame. [Small authored world](../data/worlds/task_route.yaml), [Bundled Office world](../data/worlds/office.yaml)
+
+## Set a planning goal
+
+Use lowercase scene graph symbols in PDDL. For example, use `p194613` for the waypoint `P194613`. Use `visited-place` for checkpoints in any order and `at-place` for the final location.
+
+```yaml
+pddl_goal: >-
+  (and (visited-place p194613)
+       (visited-place p194615)
+       (at-place p195521))
+```
+
+Use robot `hilbert` with the bundled planner. Every waypoint in a planning world must have a distinct, quoted decimal `dsg_node` ID that refers to a `MESH_PLACES` node. Its XY position must match the graph within 2 cm. Generated worlds supply these bindings. [Complete Office planning scenario](../scenarios/planning/office_corner_survey.yaml)
+
+## Write a scripted action sequence
+
+In the file named by `actions`, set `schema_version: 1`, a unique `plan_id`, and an ordered `actions` list. Each entry uses `action_type`.
+
+| Action | Fields and constraints |
+| --- | --- |
+| `FOLLOW` | `path` is a list of XY points in the world frame. Each segment, including the initial move from the robot's current pose, must lie on a route edge. Include the shared waypoint when changing edges. |
+| `GAZE` | `robot_point` and `target` are XYZ points in the world frame. Supply `object_id` to record which object was inspected. |
+| `PICK` | Supply `robot_point`, `target`, and `object_id`. The gripper must be empty and the target must match the object's position within the world tolerance. |
+| `PLACE` | Supply `robot_point`, `target`, and `object_id`. The robot must be holding that object. |
+
+For pick and place, stop within the world tolerance of `robot_point` and keep the target within 0.75 m of the simulated base. Check the final object positions and gripper state in `task_state.json`. [Corridor actions](../examples/action_sequences/corridor_checkpoints.yaml), [Inspection and relocation actions](../examples/action_sequences/inspect_and_relocate.yaml)
+
+## Schedule a route closure
+
+Use `block_edge` or `unblock_edge` with the two endpoint names of an existing edge. Specify positive ticks in ascending order within the time budget. One tick represents 0.1 seconds of simulated time. Events on the same tick apply in file order before motion.
+
+```yaml
+events:
+  - tick: 55
+    type: block_edge
+    edge: [P72327, P72325]
+expected:
+  terminal_status: FAILED
+  reason: blocked_path
+```
+
+A closure takes effect even if the robot is already on the edge. It changes simulated traversal while the planner continues to use the original static snapshot. To compare the two simulators, schedule the closure before either robot reaches that leg. [Complete corridor closure scenario](../scenarios/validation/corridor_closure.yaml)

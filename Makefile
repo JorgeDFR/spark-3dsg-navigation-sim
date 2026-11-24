@@ -3,18 +3,22 @@ SHELL := /bin/bash
 DOCKER ?= docker
 COMPOSE ?= $(DOCKER) compose
 PROFILE ?= core
-SCENARIO ?= scenarios/static_follow.yaml
+SCENARIO ?= scenarios/validation/corridor_checkpoints.yaml
 LAYER ?= PLACES
-GOAL_WAYPOINT ?= c
-WORLD_MODE ?= mesh
+TEST_SUITE ?= all
 export HOST_UID ?= $(shell id -u)
 export HOST_GID ?= $(shell id -g)
-RUN_PLANNER = $(COMPOSE) --profile planner run --rm -T --pull never planner
-PLANNER_ARGS = --goal-waypoint "$(GOAL_WAYPOINT)" $(if $(WORLD),--world "$(WORLD)") $(if $(DSG),--dsg "$(DSG)")
-RUN_GRAPH = $(COMPOSE) --profile graph run --rm -T --pull never graph
-RUN_CORE = $(COMPOSE) --profile core run --rm -T --pull never core
+export SPARK_X11_HOSTNAME ?= $(shell hostname)
+compose_profile = $(if $(filter full,$(1)),--profile full)
+run_service = $(COMPOSE) $(2) $(call compose_profile,$(1)) run --rm -T --pull never $(1)
+RUN_CORE = $(call run_service,core)
+DESKTOP = $(if $(filter none,$(VISUALIZATION)),,$(if $(DISPLAY),$(wildcard $(or $(XAUTHORITY),$(HOME)/.Xauthority))))
+RUN_SCENARIO = $(call run_service,$(PROFILE),$(if $(DESKTOP),-f compose.yaml -f compose.visualization.yaml))
+SCENARIO_ARGS = $(if $(VISUALIZATION),--visualization "$(VISUALIZATION)") $(if $(SIMULATOR),--simulator "$(SIMULATOR)") $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
+INTEGRATION_PROFILE = $(if $(filter physics,$(TEST_SUITE)),full,$(PROFILE))
+INTEGRATION_SUITES = $(if $(filter all,$(TEST_SUITE)),tests/graph tests/planner $(if $(filter full,$(INTEGRATION_PROFILE)),tests/physics),tests/$(TEST_SUITE))
 
-.PHONY: help check-compose build test smoke run validate summarize shell lint interfaces inspect graph-publish test-integration generate-world test-mapping-world resave-example-graphs lock-dependencies clean core-only
+.PHONY: help check-compose build test smoke run validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-example-graphs lock-dependencies clean core-only check-profile
 
 help: ## Show available commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -22,36 +26,35 @@ help: ## Show available commands
 core-only:
 	@test "$(PROFILE)" = core || { echo "PROFILE=$(PROFILE) is unavailable. This target uses PROFILE=core." >&2; exit 2; }
 
-check-compose: ## Validate the Compose configuration
-	@$(COMPOSE) --profile core --profile graph --profile planner config --quiet
+check-profile:
+	@[[ "$(PROFILE)" =~ ^(core|full)$$ ]] || { echo "Use PROFILE=core or PROFILE=full" >&2; exit 2; }
 
-build: ## Build PROFILE=core, graph or planner
-	@[[ "$(PROFILE)" =~ ^(core|graph|planner)$$ ]] || { echo "PROFILE=$(PROFILE) is unavailable." >&2; exit 2; }
-	@$(COMPOSE) --profile $(PROFILE) build $(PROFILE)
+check-compose: ## Validate headless and desktop Compose configurations
+	@$(COMPOSE) --profile full config --quiet
+	@$(COMPOSE) -f compose.yaml -f compose.visualization.yaml --profile full config --quiet
+
+build: check-profile ## Build PROFILE=core or PROFILE=full
+	@$(COMPOSE) $(call compose_profile,$(PROFILE)) build $(PROFILE)
 
 test: core-only ## Run unit tests, live ROS contracts and mount checks
 	@$(RUN_CORE) bash scripts/shell/run_tests.sh
 
-smoke: core-only ## Run the finite static and blocked-route ROS scenarios
+smoke: core-only ## Run the shared scripted validation missions on the minimalist backend
 	@$(RUN_CORE) bash scripts/shell/run_smoke.sh
 
-run: ## Run SCENARIO in core or one navigation goal in planner
-ifeq ($(PROFILE),planner)
-	@$(RUN_PLANNER) timeout --kill-after=10s 200s python3 -m spark_navigation_sim.ros.planner_runner $(PLANNER_ARGS)
-else
-	@test "$(PROFILE)" = core || { echo "Use PROFILE=core or PROFILE=planner" >&2; exit 2; }
-	@$(RUN_CORE) bash scripts/shell/run_scenario.sh "$(SCENARIO)"
-endif
+run: check-profile ## Open SCENARIO in RViz by default. Set VISUALIZATION=none for headless runs
+	@$(RUN_SCENARIO) bash scripts/shell/run_scenario.sh "$(SCENARIO)" $(SCENARIO_ARGS)
 
-validate: core-only ## Validate SCENARIO and its referenced inputs
-	@$(RUN_CORE) ros2 run spark_navigation_sim sim_files validate "$(SCENARIO)"
+validate: check-profile ## Validate SCENARIO and its referenced inputs
+	@$(call run_service,$(PROFILE)) \
+		ros2 run spark_navigation_sim sim_files validate "$(SCENARIO)"
 
 summarize: core-only ## Read a run directory (RUN=output/runs/<id>)
 	@test -n "$(RUN)" || { echo "Set RUN=output/runs/<id>" >&2; exit 2; }
 	@$(RUN_CORE) ros2 run spark_navigation_sim sim_files summarize "$(patsubst output/%,/home/spark/output/%,$(RUN))"
 
-shell: core-only ## Open a shell in the core container
-	@$(COMPOSE) --profile core run --rm --pull never core bash
+shell: check-profile ## Open a shell in the selected container
+	@$(COMPOSE) $(call compose_profile,$(PROFILE)) run --rm --pull never $(PROFILE) bash
 
 lint: ## Run repository checks (use PYTHON=.venv/bin/python for local lint)
 	@$(if $(PYTHON),PYTHON=$(PYTHON) bash scripts/shell/run_lint.sh,$(RUN_CORE) bash scripts/shell/run_lint.sh)
@@ -59,42 +62,34 @@ lint: ## Run repository checks (use PYTHON=.venv/bin/python for local lint)
 interfaces: core-only ## Generate the installed and live ROS interface report
 	@$(RUN_CORE) bash scripts/shell/check_interfaces.sh
 
-inspect: ## Inspect DSG=<container path> using the graph image
+inspect: ## Inspect DSG=<container path> using the core image
 	@test -n "$(DSG)" || { echo "Set DSG=/home/spark/data/<file>" >&2; exit 2; }
-	@$(RUN_GRAPH) python3 -m spark_navigation_sim.ros.graph_publisher_node inspect "$(DSG)" --layer "$(LAYER)" $(if $(WORLD),--world "$(WORLD)")
+	@$(RUN_CORE) python3 -m spark_navigation_sim.ros.graph_publisher_node inspect "$(DSG)" --layer "$(LAYER)" $(if $(WORLD),--world "$(WORLD)")
 
-graph-publish: ## Publish DSG=<container path> in FRAME using the graph image
+graph-publish: ## Publish DSG=<container path> in FRAME using the core image
 	@test -n "$(DSG)" -a -n "$(FRAME)" || { echo "Set DSG and FRAME (for example hilbert/map)" >&2; exit 2; }
-	@$(RUN_GRAPH) python3 -m spark_navigation_sim.ros.graph_publisher_node publish "$(DSG)" --frame "$(FRAME)" --layer "$(LAYER)" $(if $(WORLD),--world "$(WORLD)")
+	@$(RUN_CORE) python3 -m spark_navigation_sim.ros.graph_publisher_node publish "$(DSG)" --frame "$(FRAME)" --layer "$(LAYER)" $(if $(WORLD),--world "$(WORLD)")
 
-test-integration: ## Verify graph replay or author-fork planning in Docker
-ifeq ($(PROFILE),planner)
-	@$(MAKE) run PROFILE=planner
-else
-	@test "$(PROFILE)" = graph || { echo "Use PROFILE=graph or PROFILE=planner" >&2; exit 2; }
-	@$(RUN_GRAPH) env TEST_DSG="$(DSG)" python3 -m pytest -p no:cacheprovider -q tests/graph
-endif
+test-integration: check-profile ## Run headless integration suites (TEST_SUITE=all, graph, planner or physics)
+	@test -z "$(filter-out all graph planner physics,$(TEST_SUITE))" && test "$(words $(TEST_SUITE))" = 1
+	@$(call run_service,$(INTEGRATION_PROFILE)) env TEST_DSG="$(DSG)" bash -ec 'test_dir=$$(mktemp -d -p /home/spark/output integration-tests.XXXXXX); exec python3 -m pytest -p no:cacheprovider -q --basetemp="$$test_dir/results" "$$@"' -- $(if $(filter core,$(INTEGRATION_PROFILE)),-m 'not physics') $(INTEGRATION_SUITES)
 
-generate-world: ## Export a one-edge world from DSG and FLOOR_Z
-	@test -n "$(DSG)" -a -n "$(FLOOR_Z)" || { echo "Set DSG and FLOOR_Z" >&2; exit 2; }
-	@$(RUN_GRAPH) python3 -m spark_navigation_sim.io.world_generation "$(DSG)" --floor-z "$(FLOOR_Z)" --mode "$(WORLD_MODE)"
+generate-world: ## Export an idealized world from DSG
+	@test -n "$(DSG)" || { echo "Set DSG=/home/spark/data/<file>" >&2; exit 2; }
+	@$(RUN_CORE) python3 -m spark_navigation_sim.io.world_generation "$(DSG)"
 
-test-mapping-world: ## Generate a mesh-checked world and execute a planner goal against it
-	@test -n "$(DSG)" -a -n "$(FLOOR_Z)" || { echo "Set DSG and FLOOR_Z" >&2; exit 2; }
-	@$(RUN_PLANNER) bash -ec 'world=$$(python3 -m spark_navigation_sim.io.world_generation "$$1" --floor-z "$$2"); echo "World: $$world"; exec timeout --kill-after=10s 200s python3 -m spark_navigation_sim.ros.planner_runner --dsg "$$1" --world "$$world" --goal-waypoint goal' -- "$(DSG)" "$(FLOOR_Z)"
-
-resave-example-graphs: ## Reserialize and replace both bundled DSG examples using the graph image
+resave-example-graphs: ## Reserialize and replace both bundled DSG examples using the core image
 	@set -euo pipefail; \
 		result=$$(DATA_DIR="$(CURDIR)/data" OUTPUT_DIR="$(CURDIR)/output" \
-			$(COMPOSE) --profile graph run --rm -T --pull never \
+			$(COMPOSE) run --rm -T --pull never \
 			-v "$(CURDIR)/scripts/python/resave_example_graphs.py:/tmp/resave_example_graphs.py:ro" \
-			graph python3 /tmp/resave_example_graphs.py | tail -n 1); \
+			core python3 /tmp/resave_example_graphs.py | tail -n 1); \
 		[[ "$$result" == /home/spark/output/dsg_resave__* ]]; \
 		directory="output/$${result##*/}"; \
 		mit=mit_courtyard_ade20k_full_dsg_with_mesh.json; \
 		office=uhumans2_office_ade20k_full_dsg_with_mesh.json; \
 		test -s "$$directory/$$mit" -a -s "$$directory/$$office"; \
-		mv -- "$$directory/$$mit" "$$directory/$$office" data/examples/; \
+		mv -- "$$directory/$$mit" "$$directory/$$office" data/scenes/examples/; \
 		rmdir "$$directory"; \
 		echo "Resaved both example graphs as Spark-DSG v1.1.5."
 
@@ -106,4 +101,4 @@ lock-dependencies: ## Resolve the maintainer manifest into a candidate under ./o
 		spark-3dsg-navigation-sim:resolver bash /tmp/lock_dependencies.sh /manifest/upstreams.repos /out
 
 clean: ## Stop local Compose containers and retain inputs and outputs
-	@$(COMPOSE) --profile core down --remove-orphans
+	@$(COMPOSE) --profile full down --remove-orphans

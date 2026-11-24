@@ -8,9 +8,28 @@ from robot_executor_msgs.msg import ActionDoneMsg, ActionMsg, ActionResultMsg, A
 from ..domain.motion import Action, Plan, Result
 
 
+TASK_FIELDS = {
+    ActionMsg.GAZE: ("gaze_frame", "gaze_point"),
+    ActionMsg.PICK: ("pick_frame", "object_point"),
+    ActionMsg.PLACE: ("place_frame", "object_point"),
+}
+
+
 def read_plan(msg, frame: str) -> Plan:
     actions = []
     for item in msg.actions:
+        if item.action_type in TASK_FIELDS:
+            frame_field, point_field = TASK_FIELDS[item.action_type]
+            target = getattr(item, point_field)
+            robot = item.robot_point
+            # The pinned upstream converters omit these frame fields. The
+            # executor contract interprets an omitted task frame in the world.
+            invalid = "" if getattr(item, frame_field) in ("", frame) else "invalid_frame"
+            actions.append(Action(
+                item.action_type, invalid=invalid, object_id=item.object_id,
+                robot_point=(robot.x, robot.y, robot.z), target=(target.x, target.y, target.z),
+            ))
+            continue
         path = item.path
         points = []
         invalid = ""
@@ -52,6 +71,13 @@ def write_plan(plan: Plan, frame: str, stamp) -> ActionSequenceMsg:
                 pose.pose.position = Point(x=x, y=y)
                 pose.pose.orientation.w = 1.0
                 item.path.poses.append(pose)
+        elif action.kind in TASK_FIELDS:
+            frame_field, point_field = TASK_FIELDS[action.kind]
+            setattr(item, frame_field, frame)
+            robot_x, robot_y, robot_z = map(float, action.robot_point)
+            target_x, target_y, target_z = map(float, action.target)
+            item.robot_point = Point(x=robot_x, y=robot_y, z=robot_z)
+            setattr(item, point_field, Point(x=target_x, y=target_y, z=target_z))
         msg.actions.append(item)
     return msg
 

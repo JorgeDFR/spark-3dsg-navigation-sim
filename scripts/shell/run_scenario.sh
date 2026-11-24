@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec ros2 run spark_navigation_sim scenario_runner "${1:?provide a scenario file}"
+: "${1:?provide a scenario file}"
+exec python3 -m spark_navigation_sim.ros.scenario_runner "$@"

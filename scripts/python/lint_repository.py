@@ -9,11 +9,14 @@ for directory in ("src", "tests", "scripts/python"):
     for source in Path(directory).rglob("*.py"):
         ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
 
-for directory in ("config", "scenarios", "examples"):
+for directory in ("config", "data/worlds", "scenarios", "examples"):
     for source in Path(directory).rglob("*.yaml"):
         yaml.safe_load(source.read_text(encoding="utf-8"))
 yaml.safe_load(Path("compose.yaml").read_text())
+yaml.safe_load(Path("compose.visualization.yaml").read_text())
 parse("src/spark_navigation_sim/package.xml")
+parse("visualization/spark_rviz_ready/package.xml")
+parse("visualization/spark_rviz_ready/plugins.xml")
 
 for lock in Path("dependencies/locks").glob("*.repos"):
     entries = yaml.safe_load(lock.read_text())["repositories"]

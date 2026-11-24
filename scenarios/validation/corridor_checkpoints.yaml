@@ -1,0 +1,14 @@
+schema_version: 1
+scenario_id: corridor_checkpoints
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: -8.250000953674316
+    y: 36.649993896484375
+    yaw: 0.0
+max_duration_s: 240
+actions: ../../examples/action_sequences/corridor_checkpoints.yaml
+expected:
+  terminal_status: SUCCESS
+  reason: waypoints_reached

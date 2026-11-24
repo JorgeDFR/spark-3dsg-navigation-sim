@@ -1,0 +1,14 @@
+schema_version: 1
+scenario_id: inspect_and_relocate
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: 15.267777442932129
+    y: 30.605552673339844
+    yaw: -1.0097147536998048
+max_duration_s: 260
+actions: ../../examples/action_sequences/inspect_and_relocate.yaml
+expected:
+  terminal_status: SUCCESS
+  reason: inspection_completed

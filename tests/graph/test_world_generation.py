@@ -1,80 +1,39 @@
-"""Geometry and route selection checks for the static world exporter."""
+"""Verify the idealized projections against the locked Spark-DSG reader."""
 
-import json
 from pathlib import Path
 
-import numpy as np
 import pytest
 
-from spark_navigation_sim.io.scenario_schema import InputError, load_world
-from spark_navigation_sim.io.world_generation import (
-    MeshClearance, Settings, select_edge, world_for_edge,
-)
+from spark_navigation_sim.io.graph_io import load_snapshot, validate_world_binding
+from spark_navigation_sim.io.scenario_schema import load_yaml
+from spark_navigation_sim.io.world_generation import generate
 
-START = (0.0, 0.0, 0.0)
-GOAL = (1.0, 0.0, 0.0)
+ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_mesh_clearance_requires_support_and_rejects_vertical_obstacles():
-    vertices = np.array([
-        [-1, -1, 0], [2, -1, 0], [2, 1, 0], [-1, 1, 0],
-        [0.5, -0.1, 0], [0.5, 0.1, 0], [0.5, 0, 0.7],
-    ])
-    settings = Settings(0)
-    assert MeshClearance(vertices, np.array([[0, 1, 2], [0, 2, 3]]), settings).check(
-        START, GOAL
-    ) == "clear"
-    assert MeshClearance(vertices, np.array([[0, 1, 2]]), settings).check(
-        START, GOAL
-    ) == "missing_floor_support"
-    assert MeshClearance(vertices, np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6]]), settings).check(
-        START, GOAL
-    ) == "obstacle"
+@pytest.mark.parametrize(("world_name", "dsg_name"), [
+    ("courtyard", "mit_courtyard_ade20k_full_dsg_with_mesh.json"),
+    ("office", "uhumans2_office_ade20k_full_dsg_with_mesh.json"),
+])
+def test_export_includes_every_place_edge_and_object(world_name, dsg_name):
+    dsg = ROOT / "data/scenes/examples" / dsg_name
+    graph, expected_checksum = load_snapshot(dsg)
+    world, checksum = generate(dsg)
+    assert checksum == expected_checksum
+    assert world == load_yaml(ROOT / "data/worlds" / f"{world_name}.yaml")
+    validate_world_binding(graph, world, "MESH_PLACES")
 
-
-def test_disconnected_surfaces_cannot_be_combined_into_one_floor():
-    vertices = np.array([
-        [-1, -1, 0], [0.5, -1, 0], [0.5, 1, 0], [-1, 1, 0],
-        [0.5, -1, 0.07], [2, -1, 0.07], [2, 1, 0.07], [0.5, 1, 0.07],
-    ])
-    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])
-    assert MeshClearance(vertices, faces, Settings(0)).check(START, GOAL) == "missing_floor_support"
-
-
-def test_idealized_selection_is_stable_and_exports_a_loadable_world():
-    positions = {1: START, 2: GOAL, 3: (0, 1, 0), 4: (0, 0.6, 1)}
-    edges = [(3, 1), (4, 1), (2, 1)]
-    settings = Settings(0)
-    assert select_edge(positions, edges, settings) == (1, 2, 1.0, {})
-    assert select_edge(positions, reversed(edges), settings) == (1, 2, 1.0, {})
-    data = world_for_edge(1, 2, positions, settings)
-    assert load_world(data).robot.initial == START[:2]
-    assert data["navigation"]["waypoints"]["goal"]["dsg_node"] == "2"
-    with pytest.raises(InputError, match="no eligible edge"):
-        select_edge(positions, [(1, 4)], settings)
-
-
-def test_office_example_admits_a_mesh_checked_edge():
-    # Exercise the geometry against the raw mesh arrays independently of the binding.
-    path = Path(__file__).resolve().parents[2] / "data/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json"
-    mounted = Path("/home/spark/data/examples") / path.name
-    if mounted.is_file():
-        path = mounted
-    if not path.is_file():
-        pytest.skip("office example outside the current data mount")
-    data = json.loads(path.read_bytes())
-    mesh = data["mesh"]
-    layer = data["layer_names"]["MESH_PLACES"]
-    positions = {
-        node["id"]: tuple(node["attributes"]["position"])
-        for node in data["nodes"]
-        if node["id"] >> 56 == ord("P")
-        and node["layer"] == layer["layer"] and node.get("partition", 0) == layer["partition"]
+    places = graph.get_layer("MESH_PLACES")
+    objects = graph.get_layer("OBJECTS")
+    navigation = world["navigation"]
+    assert {int(entry["dsg_node"]) for entry in navigation["waypoints"].values()} == {
+        node.id.value for node in places.nodes
     }
-    settings = Settings(1.0)
-    clearance = MeshClearance(np.array(mesh["points"]), np.array(mesh["faces"]), settings)
-    a, b, length, _ = select_edge(
-        positions, ((edge["source"], edge["target"]) for edge in data["edges"]), settings, clearance
-    )
-    assert 0.5 <= length <= 1.5
-    load_world(world_for_edge(a, b, positions, settings))
+    assert {frozenset(int(navigation["waypoints"][name]["dsg_node"]) for name in edge)
+            for edge in navigation["edges"]} == {
+        frozenset((edge.source, edge.target)) for edge in places.edges
+    }
+    assert world["objects"] == {
+        node.id.str(True).lower(): dict(zip(("x", "y", "z"), node.attributes.position))
+        for node in objects.nodes
+    }

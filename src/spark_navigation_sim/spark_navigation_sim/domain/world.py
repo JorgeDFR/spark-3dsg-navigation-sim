@@ -1,9 +1,10 @@
-"""Explicit, planar centerlines with authored footprint clearance."""
+"""Planar traversal graphs with optional waypoint elevations."""
 
 from dataclasses import dataclass, field
 from math import dist
 
 XY = tuple[float, float]
+XYZ = tuple[float, float, float]
 Edge = tuple[str, str]
 EPSILON = 1e-7
 
@@ -58,13 +59,45 @@ class World:
     waypoints: dict[str, XY]
     edges: tuple[Edge, ...]
     blocked: set[Edge] = field(default_factory=set)
+    objects: dict[str, XYZ] = field(default_factory=dict)
+    elevations: dict[str, float] = field(default_factory=dict)
+    _names_by_xy: dict[XY, str] = field(init=False, repr=False)
+    _incident: dict[str, set[Edge]] = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self._names_by_xy = {point: name for name, point in self.waypoints.items()}
+        self._incident = {name: set() for name in self.waypoints}
+        for edge in self.edges:
+            for name in edge:
+                self._incident[name].add(edge)
 
     def adjacent_segment(self, start: XY, goal: XY) -> Edge | None:
-        for a, b in self.edges:
+        start_name, goal_name = self._names_by_xy.get(start), self._names_by_xy.get(goal)
+        if start_name is not None and goal_name is not None and start_name != goal_name:
+            edge = edge_key(start_name, goal_name)
+            return edge if edge in self._incident[start_name] else None
+        name = start_name if start_name is not None else goal_name
+        candidates = self.edges if name is None else sorted(self._incident[name])
+        for a, b in candidates:
             left, right = self.waypoints[a], self.waypoints[b]
             if on_segment(start, left, right) and on_segment(goal, left, right):
                 return a, b
         return None
+
+    def elevation(self, point: XY, edge: Edge | None = None) -> float:
+        if not self.elevations:
+            return 0.0
+        if edge is None:
+            name = self._names_by_xy.get(point)
+            if name is not None:
+                return self.elevations.get(name, 0.0)
+            edge = self.adjacent_segment(point, point)
+            if edge is None:
+                return 0.0
+        a, b = edge
+        fraction = dist(self.waypoints[a], point) / dist(self.waypoints[a], self.waypoints[b])
+        left, right = self.elevations.get(a, 0.0), self.elevations.get(b, 0.0)
+        return left + fraction * (right - left)
 
     def apply(self, event: Event) -> dict:
         old = event.edge in self.blocked

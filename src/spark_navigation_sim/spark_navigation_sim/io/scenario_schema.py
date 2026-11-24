@@ -1,6 +1,7 @@
 """Load versioned scenarios and reject unknown or ambiguous input."""
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from math import ceil, dist, isfinite
 from pathlib import Path
@@ -9,6 +10,10 @@ import yaml
 
 from ..domain.motion import STEP, Action, Plan
 from ..domain.world import EPSILON, Event, Robot, World, edge_key, interior_crossing, on_segment
+
+
+VISUALIZATIONS = ("none", "rviz")
+SIMULATORS = ("minimalist", "physics")
 
 
 class InputError(ValueError):
@@ -69,57 +74,86 @@ def items(value, label: str) -> list:
     return value
 
 
+def xyz(value, label: str) -> tuple[float, float, float]:
+    fields(value, "x y z")
+    return tuple(number(value[axis], f"{label}.{axis}") for axis in ("x", "y", "z"))
+
+
 def load_world(data: dict) -> World:
-    fields(data, "schema_version world_id frame_id robot navigation")
+    fields(data, "schema_version world_id frame_id robot navigation", "objects")
     version(data)
     identifier(data["world_id"], "world_id")
     config = data["robot"]
-    fields(config, "name initial_pose max_linear_speed_mps max_angular_speed_radps goal_tolerance_m footprint_radius_m")
-    pose = config["initial_pose"]
+    fields(config, "name max_linear_speed_mps max_angular_speed_radps goal_tolerance_m footprint_radius_m",
+           "initial_pose")
+    robot_name = identifier(config["name"], "robot name")
+    radius = number(config["footprint_radius_m"], "footprint radius", 0)
+    if data["frame_id"] != f"{robot_name}/map":
+        raise InputError("world frame_id must be <robot>/map")
+    if "-" in robot_name:
+        raise InputError("robot name must be a valid ROS namespace token")
+    nav = data["navigation"]
+    fields(nav, "source waypoints edges", "certified_clearance_radius_m")
+    source = choice(nav["source"], "navigation.source", ("explicit_route_graph", "dsg_mesh_places"))
+    authored = source == "explicit_route_graph"
+    if authored:
+        if "certified_clearance_radius_m" not in nav:
+            raise InputError("explicit_route_graph requires certified_clearance_radius_m")
+        if number(nav["certified_clearance_radius_m"], "clearance radius", 0) < radius:
+            raise InputError("route graph clearance is smaller than the robot footprint")
+    elif "certified_clearance_radius_m" in nav:
+        raise InputError("dsg_mesh_places uses idealized traversal")
+    waypoints = {}
+    elevations = {}
+    used_xy = set()
+    if not isinstance(nav["waypoints"], dict):
+        raise InputError("waypoints must be a mapping")
+    for name, point in nav["waypoints"].items():
+        identifier(name, "waypoint")
+        fields(point, "x y", "dsg_node z")
+        xy = number(point["x"], f"{name}.x"), number(point["y"], f"{name}.y")
+        if xy in used_xy or (authored and any(dist(xy, other) <= EPSILON for other in used_xy)):
+            raise InputError(f"{name}: coincident waypoints")
+        waypoints[name] = xy
+        used_xy.add(xy)
+        if "z" in point:
+            elevations[name] = number(point["z"], f"{name}.z")
+    edges = []
+    used_edges = set()
+    for raw in items(nav["edges"], "edges"):
+        edge = read_edge(raw, waypoints)
+        if edge in used_edges:
+            raise InputError(f"duplicate edge {edge}")
+        a, b = edge
+        if authored and any(on_segment(point, waypoints[a], waypoints[b])
+               for name, point in waypoints.items() if name not in edge):
+            raise InputError(f"{edge}: split edge at intermediate waypoints")
+        if authored:
+            for c, d in edges:
+                if interior_crossing(waypoints[a], waypoints[b], waypoints[c], waypoints[d]):
+                    raise InputError(f"{edge} crosses {(c, d)}. Declare the junction as a waypoint")
+        edges.append(edge)
+        used_edges.add(edge)
+    if not edges:
+        raise InputError("world must contain a traversable edge")
+    # World-only tools validate pose-free exports using an edge endpoint.
+    default_x, default_y = waypoints[edges[0][0]]
+    pose = config.get("initial_pose", {"x": default_x, "y": default_y, "yaw": 0.0})
     fields(pose, "x y yaw")
     robot = Robot(
-        identifier(config["name"], "robot name"),
+        robot_name,
         (number(pose["x"], "initial x"), number(pose["y"], "initial y")),
         number(pose["yaw"], "initial yaw"),
         number(config["max_linear_speed_mps"], "linear speed", 0),
         number(config["max_angular_speed_radps"], "angular speed", 0),
         number(config["goal_tolerance_m"], "goal tolerance", 0),
-        number(config["footprint_radius_m"], "footprint radius", 0),
+        radius,
     )
-    if data["frame_id"] != f"{robot.name}/map":
-        raise InputError("world frame_id must be <robot>/map")
-    if "-" in robot.name:
-        raise InputError("robot name must be a valid ROS namespace token")
-    nav = data["navigation"]
-    fields(nav, "source waypoints edges certified_clearance_radius_m")
-    if nav["source"] != "explicit_route_graph":
-        raise InputError("navigation.source must be explicit_route_graph")
-    if number(nav["certified_clearance_radius_m"], "clearance radius", 0) < robot.radius:
-        raise InputError("route graph clearance is smaller than the robot footprint")
-    waypoints = {}
-    if not isinstance(nav["waypoints"], dict):
-        raise InputError("waypoints must be a mapping")
-    for name, point in nav["waypoints"].items():
-        identifier(name, "waypoint")
-        fields(point, "x y", "dsg_node")
-        xy = number(point["x"], f"{name}.x"), number(point["y"], f"{name}.y")
-        if any(dist(xy, other) <= EPSILON for other in waypoints.values()):
-            raise InputError(f"{name}: coincident waypoints")
-        waypoints[name] = xy
-    edges = []
-    for raw in items(nav["edges"], "edges"):
-        edge = read_edge(raw, waypoints)
-        if edge in edges:
-            raise InputError(f"duplicate edge {edge}")
-        a, b = edge
-        if any(on_segment(point, waypoints[a], waypoints[b])
-               for name, point in waypoints.items() if name not in edge):
-            raise InputError(f"{edge}: split edge at intermediate waypoints")
-        for c, d in edges:
-            if interior_crossing(waypoints[a], waypoints[b], waypoints[c], waypoints[d]):
-                raise InputError(f"{edge} crosses {(c, d)}. Declare the junction as a waypoint")
-        edges.append(edge)
-    world = World(data["frame_id"], robot, waypoints, tuple(edges))
+    objects = data.get("objects", {})
+    if not isinstance(objects, dict):
+        raise InputError("objects must be a mapping")
+    positions = {identifier(key, "object ID"): xyz(value, key) for key, value in objects.items()}
+    world = World(data["frame_id"], robot, waypoints, tuple(edges), objects=positions, elevations=elevations)
     if world.adjacent_segment(robot.initial, robot.initial) is None:
         raise InputError("initial pose must lie on a traversable edge")
     return world
@@ -135,43 +169,49 @@ def read_edge(raw, waypoints: dict) -> tuple[str, str]:
 
 
 @dataclass(frozen=True)
+class RunSettings:
+    visualization: str
+    simulator: str
+
+
+@dataclass(frozen=True)
 class Scenario:
     data: dict
+    settings: RunSettings
     world_data: dict
-    actions_data: dict
     world: World
-    plan: Plan
+    actions_data: dict | None
+    plan: Plan | None
+    goal: str | None
+    graph_path: Path
+    graph: object | None
+    graph_checksum: str
     events: tuple[Event, ...]
     max_ticks: int
 
 
-def load_scenario(path: Path) -> Scenario:
-    data = load_yaml(path)
-    fields(data, "schema_version scenario_id mode world seed actions max_duration_s events expected")
-    version(data)
-    identifier(data["scenario_id"], "scenario_id")
-    if data["mode"] != "executor_only":
-        raise InputError("mode must be executor_only")
-    integer(data["seed"], "seed", 0)
-    duration = number(data["max_duration_s"], "max duration", 0)
-    max_ticks = ceil(duration / STEP)
+def choice(value, label, choices):
+    if value not in choices:
+        raise InputError(f"{label}: expected one of {', '.join(choices)}")
+    return value
 
-    def referenced(key):
-        value = data[key]
-        if not isinstance(value, str) or not value:
-            raise InputError(f"{key}: expected a file path")
-        return load_yaml(path.parent / value)
 
-    world_data = referenced("world")
-    world = load_world(world_data)
-    actions_data = referenced("actions")
+def load_actions(actions_data: dict, world: World) -> Plan:
     fields(actions_data, "schema_version plan_id actions")
     version(actions_data)
     actions = []
     for entry in items(actions_data["actions"], "actions"):
+        if isinstance(entry, dict) and entry.get("action_type") in ("GAZE", "PICK", "PLACE"):
+            kind = entry["action_type"]
+            fields(entry, "action_type robot_point target" + (" object_id" if kind != "GAZE" else ""),
+                   "object_id" if kind == "GAZE" else "")
+            object_id = identifier(entry["object_id"], "object ID") if "object_id" in entry else ""
+            actions.append(Action(kind, object_id=object_id, robot_point=xyz(entry["robot_point"], "robot_point"),
+                                  target=xyz(entry["target"], "target")))
+            continue
         fields(entry, "action_type path")
         if entry["action_type"] != "FOLLOW":
-            raise InputError("scenario paths must use FOLLOW")
+            raise InputError("unknown scenario action type")
         points = []
         for point in items(entry["path"], "path"):
             fields(point, "x y")
@@ -181,9 +221,81 @@ def load_scenario(path: Path) -> Scenario:
         actions.append(Action("FOLLOW", tuple(points)))
     if not actions:
         raise InputError("action sequence is empty")
-    plan = Plan(identifier(actions_data["plan_id"], "plan_id"), world.robot.name, tuple(actions))
+    return Plan(identifier(actions_data["plan_id"], "plan_id"), world.robot.name, tuple(actions))
+
+
+def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario:
+    data = load_yaml(path)
+    fields(data, "schema_version scenario_id max_duration_s dsg initial_state",
+           "visualization simulator world generate_world seed actions pddl_goal events expected")
+    version(data)
+    initial_state = data["initial_state"]
+    fields(initial_state, "robot_pose", "objects")
+    fields(initial_state["robot_pose"], "x y yaw")
+    identifier(data["scenario_id"], "scenario_id")
+    seed = integer(data.get("seed", 0), "seed", 0)
+    duration = number(data["max_duration_s"], "max duration", 0)
+    if not isfinite(duration / STEP):
+        raise InputError("max_duration_s is too large")
+    max_ticks = ceil(duration / STEP)
+
+    def referenced(key):
+        value = data[key]
+        if not isinstance(value, str) or not value.strip():
+            raise InputError(f"{key}: expected a file path")
+        return (path.parent / value).resolve()
+
+    if ("actions" in data) == ("pddl_goal" in data):
+        raise InputError("specify exactly one of actions or pddl_goal")
+    declared = RunSettings(
+        choice(data.get("visualization", "rviz"), "visualization", VISUALIZATIONS),
+        choice(data.get("simulator", "minimalist"), "simulator", SIMULATORS),
+    )
+    settings = RunSettings(
+        declared.visualization if visualization is None else choice(visualization, "visualization", VISUALIZATIONS),
+        declared.simulator if simulator is None else choice(simulator, "simulator", SIMULATORS),
+    )
+    planning = "pddl_goal" in data
+    goal = data.get("pddl_goal")
+    if planning and (
+        not isinstance(goal, str) or not goal.strip().startswith("(") or not goal.strip().endswith(")")
+    ):
+        raise InputError("pddl_goal: expected a parenthesized PDDL expression")
+    if ("world" in data) == ("generate_world" in data):
+        raise InputError("specify exactly one of world or generate_world")
+    from .graph_io import load_snapshot, read_snapshot_json, validate_world_binding
+
+    graph_path = referenced("dsg")
+    if "world" in data:
+        world_data = load_yaml(referenced("world"))
+        if not planning:
+            checksum = read_snapshot_json(graph_path)[1]
+    else:
+        if data["generate_world"] is not True:
+            raise InputError("generate_world must be true")
+        from .world_generation import generate
+
+        world_data, checksum = generate(graph_path)
+
+    world_data = apply_initial_state(world_data, initial_state)
+    world = load_world(world_data)
+    graph = None
+    if planning:
+        if world.robot.name != "hilbert":
+            raise InputError("the bundled planner configuration requires robot hilbert")
+        try:
+            graph, graph_checksum = load_snapshot(graph_path)
+        except ModuleNotFoundError as error:
+            raise InputError("Planning requires the installed Spark-DSG bindings") from error
+        if "generate_world" in data and graph_checksum != checksum:
+            raise InputError("DSG changed between world generation and planner loading")
+        checksum = graph_checksum
+        validate_world_binding(graph, world_data, "MESH_PLACES")
+
+    actions_data = load_yaml(referenced("actions")) if "actions" in data else None
+    plan = load_actions(actions_data, world) if actions_data is not None else None
     events = []
-    for raw in items(data["events"], "events"):
+    for raw in items(data.get("events", []), "events"):
         fields(raw, "tick type edge")
         tick = integer(raw["tick"], "event tick", 1)
         edge = read_edge(raw["edge"], world.waypoints)
@@ -192,8 +304,31 @@ def load_scenario(path: Path) -> Scenario:
         if tick > max_ticks or (events and tick < events[-1].tick):
             raise InputError("event ticks must be ordered and within the scenario duration")
         events.append(Event(tick, raw["type"], edge))
-    expected = data["expected"]
-    fields(expected, "terminal_status reason")
-    if expected["terminal_status"] not in ("SUCCESS", "FAILED") or not isinstance(expected["reason"], str):
-        raise InputError("expected must give SUCCESS or FAILED and a reason string")
-    return Scenario(data, world_data, actions_data, world, plan, tuple(events), max_ticks)
+    if "expected" in data:
+        expected = data["expected"]
+        fields(expected, "terminal_status reason")
+        if expected["terminal_status"] not in ("SUCCESS", "FAILED") or not isinstance(expected["reason"], str):
+            raise InputError("expected must give SUCCESS or FAILED and a reason string")
+    resolved = {
+        **data, "seed": seed, "visualization": settings.visualization, "simulator": settings.simulator,
+        "dsg": str(graph_path),
+    }
+    for key in ("world", "actions"):
+        if key in data:
+            resolved[key] = str(referenced(key))
+    return Scenario(resolved, settings, world_data, world, actions_data, plan, goal,
+                    graph_path, graph, checksum, tuple(events), max_ticks)
+
+
+def apply_initial_state(world_data, state):
+    resolved = deepcopy(world_data)
+    fields(resolved, "schema_version world_id frame_id robot navigation", "objects")
+    if not isinstance(resolved["robot"], dict):
+        raise InputError("world robot must be a mapping")
+    resolved["robot"]["initial_pose"] = state["robot_pose"]
+    if "objects" in state:
+        objects = resolved.get("objects", {})
+        if not isinstance(state["objects"], dict) or not isinstance(objects, dict):
+            raise InputError("objects must be a mapping")
+        resolved["objects"] = {**objects, **state["objects"]}
+    return resolved

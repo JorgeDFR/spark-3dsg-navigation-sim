@@ -1,7 +1,7 @@
 import csv
 import json
 from dataclasses import replace
-from math import dist, pi
+from math import atan2, ceil, dist, pi
 from pathlib import Path
 
 import pytest
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def scenario(name="static_follow"):
-    return load_scenario(ROOT / "scenarios" / f"{name}.yaml")
+    return load_scenario(ROOT / "tests/fixtures/scenarios" / f"{name}.yaml")
 
 
 def execute(config):
@@ -66,6 +66,21 @@ def test_events_at_same_tick_follow_input_order():
     assert sim.results[0].status == "SUCCESS"
 
 
+def test_new_attempt_restores_state_from_the_same_scenario():
+    config = scenario("inspect_and_move")
+    edge = config.world.edges[0]
+    sim, _ = execute(config)
+    sim.world.apply(Event(1, "block_edge", edge))
+    retry = Simulation(config.world, config.events)
+    assert (retry.tick, retry.point, retry.yaw) == (0, config.world.robot.initial, config.world.robot.yaw)
+    assert retry.objects == config.world.objects
+    assert retry.objects != sim.objects
+    assert not retry.world.blocked and not retry.inspected
+    assert retry.held_object is None and not retry.results
+    retry.submit(config.plan)
+    assert retry.active == config.plan
+
+
 def test_preemption_retires_pending_actions_and_duplicate_ids():
     config = scenario()
     sim = Simulation(config.world)
@@ -96,7 +111,10 @@ def test_preemption_retires_pending_actions_and_duplicate_ids():
     (Action("FOLLOW", ((float("nan"), 0.0),)), "non_finite_path"),
     (Action("FOLLOW"), "empty_path"),
     (Action("FOLLOW", invalid="invalid_frame"), "invalid_frame"),
-    (Action("PICK"), "unsupported_action"),
+    (Action("WAIT"), "unsupported_action"),
+    (Action("PICK"), "invalid_target"),
+    (Action("PLACE", object_id="parcel", robot_point=(0, 0, 0), target=(0, 0, 0)), "object_not_held"),
+    (Action("PICK", object_id="parcel", robot_point=(0, 0, 0), target=(0, 0, 0)), "unknown_object"),
 ])
 def test_rejects_invalid_action_before_moving(action, reason):
     config = scenario()
@@ -160,3 +178,66 @@ def test_recorded_expected_failure_remains_a_failed_mission(tmp_path):
     assert metrics["disturbance_to_stop_s"] == 0
     with (recorder.directory / "robot_poses.csv").open() as stream:
         assert len(list(csv.DictReader(stream))) == sim.tick + 1
+
+
+def test_inspect_pick_follow_and_place_updates_only_simulated_state(tmp_path):
+    config = scenario("inspect_and_move")
+    sim = Simulation(config.world, config.events)
+    sim.submit(config.plan)
+    gaze, _, _, place = config.plan.actions
+    heading = atan2(gaze.target[1], gaze.target[0])
+    turn_ticks = ceil(heading / (config.world.robot.angular_speed * STEP))
+    for _ in range(turn_ticks + 9):
+        sim.step()
+        assert not sim.results and not sim.inspected
+    assert sim.yaw == pytest.approx(heading)
+    sim.step()
+    assert sim.inspected == {"parcel"}
+
+    for _ in range(19):
+        sim.step()
+        assert sim.held_object is None and sim.objects == config.world.objects
+    sim.step()
+    assert sim.held_object == "parcel" and not sim.objects
+
+    while sim.index == 2 and sim.tick < config.max_ticks:
+        sim.step()
+    assert sim.index == 3
+    for _ in range(19):
+        sim.step()
+        assert sim.held_object == "parcel" and not sim.objects
+    sim.step()
+    assert sim.active is None
+    assert [(result.action_type, result.status, result.detail) for result in sim.results] == [
+        ("GAZE", "SUCCESS", "inspection_completed"),
+        ("PICK", "SUCCESS", "object_picked"),
+        ("FOLLOW", "SUCCESS", "waypoints_reached"),
+        ("PLACE", "SUCCESS", "object_placed"),
+    ]
+    assert sim.inspected == {"parcel"}
+    assert sim.held_object is None
+    assert sim.objects == {"parcel": place.target}
+    assert config.world.objects == {"parcel": (0.25, 0.35, 0.15)}
+    recorder = RunRecorder(tmp_path, ROOT, config)
+    recorder.close(sim, {"scenario_outcome": "PASS", "reason": "object_placed", "mission_completion_success": True})
+    assert json.loads((recorder.directory / "task_state.json").read_text())["objects"] == {
+        "parcel": [1.25, 0.35, 0.15],
+    }
+    assert json.loads((recorder.directory / "metrics.json").read_text())["goal_position_error_m"] == 0
+
+
+def test_replacing_a_pending_pick_starts_a_fresh_duration():
+    config = scenario("inspect_and_move")
+    sim = Simulation(config.world)
+    pick = replace(config.plan, actions=(config.plan.actions[1],))
+    sim.submit(pick)
+    for _ in range(19):
+        sim.step()
+    sim.submit(replace(pick, plan_id="replacement"))
+    assert sim.results[0].status == "PREEMPTED"
+    for _ in range(19):
+        sim.step()
+        assert sim.held_object is None and sim.objects == config.world.objects
+    sim.step()
+    assert sim.held_object == "parcel"
+    assert sim.results[-1].status == "SUCCESS"

@@ -23,7 +23,7 @@ TOPIC = "/hilbert/sim/graph"
 @pytest.fixture
 def synthetic(tmp_path):
     graph = spark_dsg.DynamicSceneGraph()
-    world = load_yaml(ROOT / "config/worlds/office_loop.yaml")
+    world = load_yaml(ROOT / "data/worlds/office_loop.yaml")
     waypoints = world["navigation"]["waypoints"]
     for i, point in enumerate(waypoints.values()):
         node_id = spark_dsg.NodeSymbol("p", i).value

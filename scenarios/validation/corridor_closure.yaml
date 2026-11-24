@@ -1,0 +1,20 @@
+schema_version: 1
+scenario_id: corridor_closure
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: -8.250000953674316
+    y: 36.649993896484375
+    yaw: 0.0
+max_duration_s: 240
+actions: ../../examples/action_sequences/corridor_checkpoints.yaml
+events:
+- tick: 55
+  type: block_edge
+  edge:
+  - P72327
+  - P72325
+expected:
+  terminal_status: FAILED
+  reason: blocked_path

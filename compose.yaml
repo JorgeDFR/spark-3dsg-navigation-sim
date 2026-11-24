@@ -1,7 +1,6 @@
 name: spark-3dsg-navigation-sim
 services:
   core: &core
-    profiles: [core]
     image: spark-3dsg-navigation-sim:core
     build: &build
       context: .
@@ -12,28 +11,27 @@ services:
         HOST_GID: "${HOST_GID:-1000}"
     network_mode: host
     init: true
+    stop_grace_period: 30s
     environment:
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       RMW_IMPLEMENTATION: "${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
+      ROS_HOME: /home/spark/output/.ros
+      XDG_CACHE_HOME: /home/spark/output/.cache
+      XDG_CONFIG_HOME: /home/spark/output/.config
       EXPECT_UID: "${HOST_UID:-1000}"
       EXPECT_GID: "${HOST_GID:-1000}"
     volumes:
       - "${DATA_DIR:-./data}:/home/spark/data:ro"
       - "${OUTPUT_DIR:-./output}:/home/spark/output:rw"
+      - ./data/scenes:/home/spark/spark-3dsg-navigation-sim/data/scenes:ro
+      - ./data/worlds:/home/spark/spark-3dsg-navigation-sim/data/worlds:ro
       - ./scenarios:/home/spark/spark-3dsg-navigation-sim/scenarios:ro
       - ./config:/home/spark/spark-3dsg-navigation-sim/config:ro
       - ./examples:/home/spark/spark-3dsg-navigation-sim/examples:ro
-  graph:
+  full:
     <<: *core
-    profiles: [graph]
-    image: spark-3dsg-navigation-sim:graph
+    profiles: [full]
+    image: spark-3dsg-navigation-sim:full
     build:
       <<: *build
-      target: graph
-  planner:
-    <<: *core
-    profiles: [planner]
-    image: spark-3dsg-navigation-sim:planner
-    build:
-      <<: *build
-      target: planner
+      target: full

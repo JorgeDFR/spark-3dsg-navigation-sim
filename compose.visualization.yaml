@@ -1,0 +1,17 @@
+services:
+  core: &desktop
+    hostname: "${SPARK_X11_HOSTNAME}"
+    environment:
+      DISPLAY: "${DISPLAY:-}"
+      XAUTHORITY: /run/spark-xauthority
+      QT_X11_NO_MITSHM: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - type: bind
+        source: "${XAUTHORITY:-${HOME}/.Xauthority}"
+        target: /run/spark-xauthority
+        read_only: true
+        bind:
+          create_host_path: false
+  full: *desktop

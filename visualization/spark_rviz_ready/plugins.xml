@@ -1,0 +1,5 @@
+<library path="spark_rviz_ready">
+  <class name="spark_rviz_ready/ReadyPanel" type="spark_rviz_ready::ReadyPanel" base_class_type="rviz_common::Panel">
+    <description>Signals readiness after RViz starts updating displays.</description>
+  </class>
+</library>

@@ -11,7 +11,7 @@ setup(
         (f"share/{package}", ["package.xml"]),
         (f"share/{package}/launch", ["launch/executor_only.launch.py"]),
     ],
-    install_requires=["setuptools"],
+    install_requires=["setuptools", "rich"],
     maintainer="JorgeDFR",
     maintainer_email="JorgeDFR@users.noreply.github.com",
     description="Deterministic headless navigation experiments",

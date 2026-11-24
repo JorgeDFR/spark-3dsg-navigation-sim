@@ -8,7 +8,7 @@ fail() {
 if [[ $(id -un) != spark || $(id -u) == 0 || $(id -u) != "$EXPECT_UID" || $(id -g) != "$EXPECT_GID" ]]; then
   fail "expected spark with UID:GID ${EXPECT_UID}:${EXPECT_GID}, found $(id)"
 fi
-for input in /home/spark/data "$SIM_ROOT"/{config,examples,scenarios}; do
+for input in /home/spark/data "$SIM_ROOT"/{config,data/scenes,data/worlds,examples,scenarios}; do
   if ! awk -v mount="$input" '$5 == mount && $6 ~ /(^|,)ro(,|$)/ { found = 1 } END { exit !found }' /proc/self/mountinfo; then
     fail "expected a read-only mount at $input"
   fi
@@ -20,4 +20,5 @@ owner=$(stat -c '%u:%g' "$probe")
 rm "$probe"
 trap - EXIT
 ros2 launch spark_navigation_sim executor_only.launch.py --show-args
-exec python3 -m pytest -p no:cacheprovider -q tests/unit tests/contracts tests/integration
+test_dir=$(mktemp -d -p /home/spark/output core-tests.XXXXXX)
+exec python3 -m pytest --basetemp="$test_dir/results" -p no:cacheprovider -q tests/unit tests/contracts tests/integration
