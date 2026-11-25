@@ -21,6 +21,7 @@ from ..adapters.dcist_messages import read_plan, write_plan
 from ..domain.motion import STEP, Simulation
 from ..io.results import RunRecorder
 from ..io.scenario_schema import SIMULATORS, VISUALIZATIONS, InputError, load_scenario
+from .plan_output import show_outcome
 from .executor_node import RESULT_QOS, ExecutorNode
 from .visualization import add_arguments, visualized
 
@@ -60,7 +61,7 @@ def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, ch
     if scenario.plan is None:
         from .planner_runner import compile_plan
 
-        command = compile_plan(scenario, node, executor, recorder.directory, check_running, graph_topic)
+        command = compile_plan(scenario, node, executor, recorder, check_running, graph_topic)
         if viewer is not None:
             command.plan_id = f"{command.plan_id}-{uuid4().hex}"
         plan = read_plan(command, sim.world.frame)
@@ -162,7 +163,7 @@ def run_attempt(scenario, robot, executor, publisher, options, viewer):
             executor.remove_node(node)
             node.destroy_node()
     recorder.close(sim, outcome)
-    print(f"{outcome['scenario_outcome']} ({outcome['reason']}): {recorder.directory}", flush=True)
+    show_outcome(outcome, recorder.directory)
     if stop_error is not None:
         raise stop_error
     return outcome

@@ -7,7 +7,7 @@ Both Docker images use Ubuntu 24.04 and ROS 2 Jazzy. The checked-in locks identi
 | Executor messages from Spot Tools | [Core lock](../dependencies/locks/v1.lock.repos) |
 | Spark-DSG and Hydra messages | [Graph lock](../dependencies/locks/graph.lock.repos) |
 | Heracles and Neo4j Community 5.25.1 | [Heracles lock](../dependencies/locks/heracles.lock.repos) and [Compose service](../compose.yaml) |
-| OmniPlanner and Fast Downward | [Planner lock](../dependencies/locks/planner.lock.repos) and [planner patch](../patches/README.md) |
+| OmniPlanner and Fast Downward | [Planner lock](../dependencies/locks/planner.lock.repos) |
 | Spot description, Hydra Visualizer dependencies, and Kimera-PGMO | [Visualization lock](../dependencies/locks/visualization.lock.repos) |
 | Gazebo Harmonic, ROS bridge, and joint controllers in the full image | [Docker build](../docker/Dockerfile.core) |
 

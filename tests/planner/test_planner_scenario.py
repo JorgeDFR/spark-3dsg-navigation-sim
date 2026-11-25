@@ -68,15 +68,18 @@ def test_pddl_scenario_uses_the_overridden_robot_start(tmp_path):
     metrics = json.loads((directory / "metrics.json").read_text())
     assert metrics["distance_traveled_m"] == pytest.approx(2)
     assert metrics["goal_position_error_m"] == 0
+    timing = json.loads((directory / "planning_timings.jsonl").read_text())
+    assert timing["plan_id"] == plan["plan_id"]
+    assert 0 < timing["pddl_solver_s"] <= timing["total_plan_s"]
 
 
 @pytest.mark.parametrize("simulator", ["minimalist", pytest.param("physics", marks=pytest.mark.physics)])
-@pytest.mark.parametrize(("name", "checkpoints", "finish"), [
-    ("office_eastbound_checkpoints", ("P65233", "P65230"), "P65229"),
-    ("office_corner_survey", ("P194613", "P194615"), "P195521"),
-    ("courtyard_diagonal_sweep", ("P83730", "P83729"), "P5951"),
+@pytest.mark.parametrize(("name", "checkpoints", "finish", "inspected"), [
+    ("office_eastbound_checkpoints", ("P65233", "P65230"), "P65229", []),
+    ("office_corner_survey", ("P194613", "P194615"), "P195521", ["o383"]),
+    ("courtyard_diagonal_sweep", ("P83730", "P83729"), "P5951", []),
 ])
-def test_pddl_scenario_visits_checkpoints_and_finishes(name, checkpoints, finish, simulator, tmp_path):
+def test_pddl_scenario_visits_checkpoints_and_finishes(name, checkpoints, finish, inspected, simulator, tmp_path):
     process = subprocess.run(
         ["bash", "scripts/shell/run_scenario.sh", f"scenarios/planning/{name}.yaml", "--simulator", simulator,
          "--visualization", "none", "--output", str(tmp_path)],
@@ -92,9 +95,12 @@ def test_pddl_scenario_visits_checkpoints_and_finishes(name, checkpoints, finish
     waypoints = world["navigation"]["waypoints"]
     expected = {name: (waypoints[name]["x"], waypoints[name]["y"]) for name in (*checkpoints, finish)}
     rows = [json.loads(line) for line in (directory / "executed_actions.jsonl").read_text().splitlines()]
-    assert len(rows) >= 3
-    assert all(row["status"] == "SUCCESS" and row["action_type"] == "FOLLOW" for row in rows)
-    reached = {tuple(point) for row in rows for point in row["reached"]}
+    assert all(row["status"] == "SUCCESS" for row in rows)
+    assert [row["action_type"] for row in rows if row["action_type"] != "FOLLOW"] == ["GAZE"] * len(inspected)
+    assert [row["object_id"] for row in rows if row["action_type"] == "GAZE"] == inspected
+    follows = [row for row in rows if row["action_type"] == "FOLLOW"]
+    assert len(follows) >= 3
+    reached = {tuple(point) for row in follows for point in row["reached"]}
     assert reached.issuperset(expected[name] for name in checkpoints)
     assert tuple(rows[-1]["reached"][-1]) == expected[finish]
     metrics = json.loads((directory / "metrics.json").read_text())
@@ -168,6 +174,9 @@ def test_replanning_after_route_closure(tmp_path, detour):
     assert result["mission_completion_success"] is detour
     plans = [json.loads(line) for line in (directory / "compiled_plans.jsonl").read_text().splitlines()]
     assert len(plans) == (2 if detour else 1)
+    timings = [json.loads(line) for line in (directory / "planning_timings.jsonl").read_text().splitlines()]
+    assert [row["status"] for row in timings] == ["planned", "planned" if detour else "unsolvable"]
+    assert all(0 < row["pddl_solver_s"] <= row["total_plan_s"] for row in timings)
     if detour:
         assert plans[0]["plan_id"] != plans[1]["plan_id"]
         points = [point for action in plans[1]["actions"] for point in action["points"]]

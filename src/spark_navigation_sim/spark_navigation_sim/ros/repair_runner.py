@@ -48,8 +48,8 @@ def run_repair_mission(scenario, robot, node, publisher, recorder, check_running
     node.create_subscription(
         ActionResultMsg, f"{node.get_namespace()}/nav_executor/action_result", receive, RESULT_QOS,
     )
-    with planner_session(scenario, node, executor, recorder.directory, check_running, graph_topic) as session:
-        plans, statuses, requests, wait = session
+    with planner_session(scenario, node, executor, recorder, check_running, graph_topic) as session:
+        plans, statuses, requests, wait, send, report_timing = session
         wait(publisher.get_subscription_count, 10, "executor command subscription discovery")
         old_plan_id = ""
         while True:
@@ -61,9 +61,11 @@ def run_repair_mission(scenario, robot, node, publisher, recorder, check_running
             wait(lambda: plans or terminal_status(), 80, "PDDL solve")
             status = terminal_status()
             if status is not None:
+                report_timing(None, status.status)
                 return outcome(scenario, status.status == RegionPlanStatus.SATISFIED, status.status)
 
             command = plans.pop(0)
+            report_timing(command.plan_id, "planned")
             validate_plan(command, sim.world.robot.name)
             plan = read_plan(command, sim.world.frame)
             recorder.resolved_plan(plan)
@@ -118,8 +120,8 @@ def run_repair_mission(scenario, robot, node, publisher, recorder, check_running
                        if partial is not None and point in partial.reached]
             blocked = [(graph_symbol(scenario, left), graph_symbol(scenario, right))
                        for left, right in sorted(sim.world.blocked)]
-            requests.publish(RegionReplanRequest(
+            send(requests, RegionReplanRequest(
                 robot_id=plan.robot, plan_id=old_plan_id, reason=reason, completed_actions=prefix,
                 blocked_sources=[a for a, _ in blocked], blocked_targets=[b for _, b in blocked],
                 reached_places=reached,
-            ))
+            ), reason)

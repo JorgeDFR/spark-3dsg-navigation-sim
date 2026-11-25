@@ -37,7 +37,10 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path, monkeypatch):
         with heracles_session(scenario, tmp_path, lambda: None) as (topic, check):
             messages = deque(maxlen=1)
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-            node.create_subscription(DsgUpdate, topic, messages.append, qos)
+            def on_snapshot(message):
+                messages.append(message)
+
+            node.create_subscription(DsgUpdate, topic, on_snapshot, qos)
 
             def receive_after(sequence, expected_x=None):
                 deadline = time.monotonic() + 45
@@ -59,7 +62,8 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path, monkeypatch):
             assert initial.num_nodes() == scenario.graph.num_nodes()
             assert initial.num_edges() == scenario.graph.num_edges()
             original = initial.get_node(object_id.value).attributes.position
-            assert original == pytest.approx(scenario.graph.get_node(object_id.value).attributes.position)
+            expected = scenario.data["initial_state"]["objects"]["o109"]
+            assert original == pytest.approx([expected[axis] for axis in ("x", "y", "z")])
 
             for filename, command in {
                 "DsgUpdate.msg": ["interface", "show", "hydra_msgs/msg/DsgUpdate"],

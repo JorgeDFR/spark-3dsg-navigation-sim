@@ -58,11 +58,17 @@ make summarize RUN=output/runs/RUN_ID
 | --- | --- |
 | `result.json` | Scenario outcome, mission completion, and the terminal reason |
 | `metrics.json` | Distance traveled, simulated and wall-clock time, and action totals |
+| `planning_timings.jsonl` | One record per PDDL plan request, including replacements |
 | `executed_actions.jsonl` and `robot_poses.csv` | Per-action results and the robot's trajectory |
 | `world_events.jsonl` | Route closures and reopenings |
 | `compiled_plan.json` and `logs/omniplanner.log` | The generated action sequence and the planner log |
 | `task_state.json` | Object locations, the held object, and inspected objects for plans with task actions |
 | `resolved_*.yaml` and `source_graph.sha256` | Inputs used for the attempt and the scene graph checksum |
+
+The terminal shows total plan time from sending the goal or repair request to
+receiving the response. PDDL solver time is the wall time spent running the
+Fast Downward workers together. The JSONL file records both in seconds and uses
+`null` if the solver did not report a duration.
 
 A scenario can pass with `mission_completion_success: false` when it expects the mission to stop. In the corridor closure demo, `scenario_outcome: PASS` means the robot reported the expected `blocked_path`.
 

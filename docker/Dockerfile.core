@@ -55,10 +55,6 @@ RUN source /opt/ros/jazzy/setup.bash \
 FROM graph-builder AS planner-builder
 COPY dependencies/locks/planner.lock.repos /tmp/planner.lock.repos
 RUN bash /tmp/bootstrap_dependencies.sh /planner-src /tmp/planner.lock.repos
-COPY patches/omniplanner-python312-generic-inference.patch /tmp/omniplanner.patch
-RUN mkdir /planner-patched \
-    && cp -a /planner-src/omniplanner/omniplanner /planner-patched/omniplanner \
-    && cd /planner-patched && git apply /tmp/omniplanner.patch
 
 COPY --from=messages-builder /opt/spark_msgs_ws/install /opt/spark_msgs_ws/install
 WORKDIR /opt/spark_planner_ws
@@ -140,7 +136,7 @@ COPY --from=planner-builder /planner-src/fast_downward/builds/release/bin /opt/f
 COPY --from=planner-builder /planner-src/fast_downward/driver /opt/fast-downward/driver
 COPY --from=planner-builder /planner-src/fast_downward/fast-downward.py /opt/fast-downward/fast-downward.py
 COPY --from=planner-builder /planner-src/fast_downward/LICENSE.md /opt/fast-downward/LICENSE.md
-COPY --from=planner-builder /planner-patched/omniplanner/src /opt/planner/omniplanner
+COPY --from=planner-builder /planner-src/omniplanner/omniplanner/src /opt/planner/omniplanner
 COPY --from=planner-builder /planner-src/spark_config/src /opt/planner/spark_config
 COPY --from=planner-builder /planner-src/spark_config/LICENSE /usr/share/doc/spark-config/LICENSE
 COPY --from=planner-builder /planner-src/nlu_interface/nlu_interface/src /opt/planner/nlu_interface

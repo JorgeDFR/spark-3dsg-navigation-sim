@@ -32,6 +32,7 @@ class RunRecorder:
     def __init__(self, output: Path, root: Path, scenario: Scenario):
         self.started = time.monotonic()
         self.plan = scenario.plan
+        self.planning = []
         self.start_position_error = 0.0
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.directory = output / "runs" / f"{scenario.data['scenario_id']}__{stamp}_{uuid4().hex}"
@@ -71,6 +72,13 @@ class RunRecorder:
     def resolved_plan(self, plan):
         self.plan = plan
         write_json(self.directory / "compiled_plan.json", asdict(plan))
+
+    def record_planning(self, plan_id, status, total, solver):
+        self.planning.append({
+            "attempt": len(self.planning) + 1, "status": status, "plan_id": plan_id or None,
+            "total_plan_s": round(total, 6), "pddl_solver_s": solver,
+        })
+        write_jsonl(self.directory / "planning_timings.jsonl", self.planning)
 
     def pose(self, sim: Simulation) -> None:
         self.writer.writerow((sim.tick, round(sim.tick * STEP, 9), *sim.point, sim.yaw))

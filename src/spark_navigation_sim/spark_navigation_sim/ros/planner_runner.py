@@ -1,6 +1,7 @@
 """Manage the locked OmniPlanner ROS node for a planning attempt."""
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,6 +17,7 @@ from ros_system_monitor_msgs.msg import NodeInfoMsg
 
 from ..domain.motion import STEP
 from .graph_publisher_node import SnapshotPublisher
+from .plan_output import show_planning, show_timing
 from .processes import stop
 
 PLUGIN = Path("config/planner/static_navigation.yaml")
@@ -75,7 +77,8 @@ def receive_snapshot(driver, executor, topic, frame, check_running, directory):
 
 
 @contextmanager
-def planner_session(scenario, driver, executor, directory, check_running, graph_topic):
+def planner_session(scenario, driver, executor, recorder, check_running, graph_topic):
+    directory = recorder.directory
     frame = scenario.world.frame
     payload = receive_snapshot(driver, executor, graph_topic, frame, check_running, directory)
     repair = scenario.data.get("replanning", False)
@@ -118,6 +121,27 @@ def planner_session(scenario, driver, executor, directory, check_running, graph_
                 raise RuntimeError(f"OmniPlanner exited or timed out during {stage}. See {log_path}")
             executor.spin_once(timeout_sec=STEP)
 
+    def send(publisher, message, reason=None):
+        nonlocal log_offset, started
+        show_planning(reason)
+        log_offset = log_path.stat().st_size
+        started = time.monotonic()
+        publisher.publish(message)
+
+    def report_timing(plan_id, status):
+        nonlocal started
+        total = time.monotonic() - started
+        started = None
+        with log_path.open("rb") as log:
+            log.seek(log_offset)
+            values = re.findall(rb"^INFO:dsg_pddl\.planning\.solver:PDDL_SOLVER_WALL_SECONDS ([0-9.]+)$",
+                                log.read(), re.MULTILINE)
+        solver = float(values[-1]) if values else None
+        recorder.record_planning(plan_id, status, total, solver)
+        show_timing(total, solver, status)
+
+    log_offset = 0
+    started = None
     timer = driver.create_timer(1.0, lambda: snapshots.publish(payload))
     try:
         snapshots.publish(payload)
@@ -126,11 +150,15 @@ def planner_session(scenario, driver, executor, directory, check_running, graph_
                    and (requests is None or requests.get_subscription_count()),
                    20, "snapshot and goal subscription discovery")
         timer.cancel()
-        goals.publish(PddlGoalMsg(robot_id=scenario.world.robot.name, pddl_goal=scenario.goal))
-        yield plans, statuses, requests, wait_until
+        send(goals, PddlGoalMsg(robot_id=scenario.world.robot.name, pddl_goal=scenario.goal))
+        yield plans, statuses, requests, wait_until, send, report_timing
     finally:
-        driver.destroy_timer(timer)
-        stop(process)
+        try:
+            if started is not None:
+                report_timing(None, "no response")
+        finally:
+            driver.destroy_timer(timer)
+            stop(process)
 
 
 def validate_plan(plan, robot):
@@ -140,10 +168,11 @@ def validate_plan(plan, robot):
         raise RuntimeError("OmniPlanner returned an invalid plan identity or empty plan")
 
 
-def compile_plan(scenario, driver, executor, directory, check_running, graph_topic):
-    with planner_session(scenario, driver, executor, directory, check_running, graph_topic) as session:
-        plans, _, _, wait_until = session
+def compile_plan(scenario, driver, executor, recorder, check_running, graph_topic):
+    with planner_session(scenario, driver, executor, recorder, check_running, graph_topic) as session:
+        plans, _, _, wait_until, _, report_timing = session
         wait_until(lambda: plans, 80, "plan compilation")
         plan = plans[0]
+        report_timing(plan.plan_id, "planned" if plan.actions else "empty plan")
         validate_plan(plan, scenario.world.robot.name)
         return plan

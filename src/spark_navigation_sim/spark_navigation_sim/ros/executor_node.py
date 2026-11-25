@@ -16,7 +16,7 @@ from ..adapters.dcist_messages import read_plan, write_done, write_result
 from ..domain.motion import STEP, Simulation
 from ..io.scenario_schema import InputError, load_scenario
 from .marker_palette import BLOCKED_EDGE, OPEN_EDGE, ROBOT_FOOTPRINT
-from .plan_output import show_active, show_plan, show_result
+from .plan_output import show_plan, show_result
 
 # A failed or replaced plan can publish every remaining result in one callback.
 RESULT_QOS = QoSProfile(history=HistoryPolicy.KEEP_ALL)
@@ -33,7 +33,7 @@ class ExecutorNode(Node):
         self.accept_commands = accept_commands
         self.expected_plan_id = None
         self.report_progress = report_progress
-        self.reported_action = None
+        self.reported_plan_size = 0
         robot_name = sim.world.robot.name
         super().__init__("nav_executor", namespace=f"/{robot_name}")
         self.map = sim.world.frame
@@ -54,7 +54,7 @@ class ExecutorNode(Node):
         self.sim = sim
         self.record_pose = record_pose
         self.published = 0
-        self.reported_action = None
+        self.reported_plan_size = 0
         self.publish_pose()
         if self.action_display is not None:
             self.action_display.reset()
@@ -73,10 +73,10 @@ class ExecutorNode(Node):
         self.publish_results()
         if reason == "accepted":
             if self.report_progress:
+                self.reported_plan_size = len(plan.actions)
                 show_plan(plan)
             if self.action_display is not None:
                 self.action_display.update(plan)
-            self.publish_progress()
 
     def advance(self) -> None:
         if self.sim.active is not None:
@@ -88,19 +88,8 @@ class ExecutorNode(Node):
                 self.sim.fail("scenario_timeout")
         self.publish_pose()
         self.publish_results()
-        self.publish_progress()
         if self.action_display is not None:
             self.action_display.update()
-
-    def publish_progress(self):
-        plan = self.sim.active
-        current = (plan.plan_id, self.sim.index) if plan is not None else None
-        if current == self.reported_action:
-            return
-        self.reported_action = current
-        if plan is not None and self.report_progress:
-            action = plan.actions[self.sim.index]
-            show_active(self.sim.index, len(plan.actions), action, self.sim.tick)
 
     def transform(self, parent: str, child: str, x=0.0, y=0.0, yaw=0.0):
         transform = TransformStamped()
@@ -154,7 +143,7 @@ class ExecutorNode(Node):
     def publish_results(self) -> None:
         for result in self.sim.results[self.published:]:
             if self.report_progress:
-                show_result(result, self.sim.tick)
+                show_result(result, self.sim.tick, self.reported_plan_size)
             stamp = self.get_clock().now().to_msg()
             self.results.publish(write_result(result, stamp))
             if result.status != ActionResultMsg.STATUS_PREEMPTED and result.action_type in (
