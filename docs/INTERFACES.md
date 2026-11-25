@@ -44,7 +44,20 @@ The publisher sends a full `hydra_msgs/msg/DsgUpdate` snapshot on `/hilbert/sim/
 
 For a PDDL scenario, `make run` starts the Neo4j service. Each attempt imports the complete mesh-free Spark-DSG snapshot into Neo4j and creates Heracles `Object` records for editable positions. The publisher logs the topic when it starts and reads the database for every full `hydra_msgs/msg/DsgUpdate`. It uses `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz) and the topic `/hilbert/sim/heracles/graph_<run_id>`. Find the exact topic and run ID in `logs/heracles.log` in the attempt directory.
 
-The runner forwards a single database snapshot to `/hilbert/omniplanner_node/dsg_in` for each goal and uses that same snapshot to resolve pickup positions. The publisher continues reading Neo4j during the attempt. Edits appear in subsequent updates on the Heracles topic. Executing actions and timed route events affect only simulator state, and an active attempt runs its compiled plan to completion or failure.
+By default the runner forwards a single database snapshot to
+`/hilbert/omniplanner_node/dsg_in` and executes one compiled plan. Set
+`replanning: true` in a PDDL scenario to forward graph updates and keep the
+planner running during execution. The runner stops an invalidated plan and
+submits its confirmed progress and current blocked edges. Heracles continues
+to publish graph belief from Neo4j. Simulator actions and route closures change
+simulator state.
+
+| Use | Topic | Type |
+| --- | --- | --- |
+| Send the initial PDDL goal | `/hilbert/omniplanner_node/visit_objects_pddl/pddl_goal` | `omniplanner_msgs/msg/PddlGoalMsg` |
+| Observe invalidation or a terminal solve outcome | `/hilbert/omniplanner_node/region_plan_status` | `omniplanner_msgs/msg/RegionPlanStatus` |
+| Request a replacement after execution has stopped | `/hilbert/omniplanner_node/replan_request` | `omniplanner_msgs/msg/RegionReplanRequest` |
+| Receive initial and replacement plans | `/hilbert/omniplanner_node/compiled_plan_out` | `robot_executor_msgs/msg/ActionSequenceMsg` |
 
 While an attempt is active, query its object positions from the host:
 

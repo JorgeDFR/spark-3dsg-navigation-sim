@@ -84,7 +84,9 @@ class RunRecorder:
         robot = sim.world.robot
         actions = self.plan.actions if self.plan is not None else ()
         goal = next((action.points[-1] for action in reversed(actions) if action.points), None)
-        if any(action.kind != "FOLLOW" for action in actions):
+        if any(action.kind != "FOLLOW" for action in actions) or any(
+            result.action_type != "FOLLOW" for result in sim.results
+        ):
             write_json(self.directory / "task_state.json", {
                 "objects": sim.objects, "held_object": sim.held_object, "inspected": sorted(sim.inspected),
             })

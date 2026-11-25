@@ -227,7 +227,7 @@ def load_actions(actions_data: dict, world: World) -> Plan:
 def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario:
     data = load_yaml(path)
     fields(data, "schema_version scenario_id max_duration_s dsg initial_state",
-           "visualization simulator world generate_world seed actions pddl_goal events expected")
+           "visualization simulator world generate_world seed actions pddl_goal events expected replanning")
     version(data)
     initial_state = data["initial_state"]
     fields(initial_state, "robot_pose", "objects")
@@ -257,6 +257,8 @@ def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario
     )
     planning = "pddl_goal" in data
     goal = data.get("pddl_goal")
+    if "replanning" in data and (not planning or type(data["replanning"]) is not bool):
+        raise InputError("replanning: expected a boolean in a PDDL scenario")
     if planning and (
         not isinstance(goal, str) or not goal.strip().startswith("(") or not goal.strip().endswith(")")
     ):

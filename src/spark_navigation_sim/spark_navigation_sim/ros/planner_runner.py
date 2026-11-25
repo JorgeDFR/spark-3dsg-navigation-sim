@@ -1,4 +1,4 @@
-"""Compile one PDDL goal with the locked OmniPlanner ROS node."""
+"""Manage the locked OmniPlanner ROS node for a planning attempt."""
 
 import os
 import subprocess
@@ -9,12 +9,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from hydra_msgs.msg import DsgUpdate
-from omniplanner_msgs.msg import PddlGoalMsg
+from omniplanner_msgs.msg import PddlGoalMsg, RegionPlanStatus, RegionReplanRequest
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from robot_executor_msgs.msg import ActionSequenceMsg
 from ros_system_monitor_msgs.msg import NodeInfoMsg
 
-from ..adapters.dcist_messages import ground_planner_manipulation
 from ..domain.motion import STEP
 from .graph_publisher_node import SnapshotPublisher
 from .processes import stop
@@ -53,9 +52,7 @@ def heracles_session(scenario, directory, check_running):
         stop(process)
 
 
-def receive_graph(driver, executor, topic, frame, check_running, directory):
-    from spark_dsg import DynamicSceneGraph
-
+def receive_snapshot(driver, executor, topic, frame, check_running, directory):
     message = None
 
     def receive(msg):
@@ -72,25 +69,36 @@ def receive_graph(driver, executor, topic, frame, check_running, directory):
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"Timed out waiting for the Heracles graph. See {directory / 'logs/heracles.log'}")
             executor.spin_once(timeout_sec=STEP)
-        payload = bytes(message.layer_contents)
-        return DynamicSceneGraph.from_binary(payload), payload
+        return bytes(message.layer_contents)
     finally:
         driver.destroy_subscription(subscription)
 
 
-def compile_plan(scenario, driver, executor, directory, check_running, graph_topic):
+@contextmanager
+def planner_session(scenario, driver, executor, directory, check_running, graph_topic):
     frame = scenario.world.frame
-    # Use the same database snapshot for compilation and pickup grounding.
-    graph, payload = receive_graph(driver, executor, graph_topic, frame, check_running, directory)
-
-    ready, plans = [], []
+    payload = receive_snapshot(driver, executor, graph_topic, frame, check_running, directory)
+    repair = scenario.data.get("replanning", False)
+    ready, plans, statuses = [], [], []
     goals = driver.create_publisher(PddlGoalMsg, f"{PREFIX}/visit_objects_pddl/pddl_goal", 10)
     snapshots = SnapshotPublisher(driver, f"{PREFIX}/dsg_in", frame)
     driver.create_subscription(NodeInfoMsg, f"{PREFIX}/node_status", ready.append, 10)
     driver.create_subscription(ActionSequenceMsg, PLAN_TOPIC, plans.append, 10)
+    requests = None
+    if repair:
+        requests = driver.create_publisher(RegionReplanRequest, f"{PREFIX}/replan_request", 10)
+        driver.create_subscription(RegionPlanStatus, f"{PREFIX}/region_plan_status", statuses.append, 10)
 
-    def publish_snapshot():
-        snapshots.publish(payload)
+        def forward(msg):
+            nonlocal payload
+            if msg.full_update and msg.header.frame_id == frame and msg.layer_contents:
+                updated = bytes(msg.layer_contents)
+                if updated != payload:
+                    payload = updated
+                    snapshots.publish(payload)
+
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        driver.create_subscription(DsgUpdate, graph_topic, forward, qos)
 
     log_path = directory / "logs/omniplanner.log"
     with log_path.open("w") as log:
@@ -98,6 +106,8 @@ def compile_plan(scenario, driver, executor, directory, check_running, graph_top
             "ros2", "run", "omniplanner_ros", "omniplanner_node", "--ros-args",
             "-r", "__ns:=/hilbert", "-r", "__node:=omniplanner_node",
             "-p", f"plugin_config_path:={PLUGIN.resolve()}",
+            "-p", f"enable_region_repair:={'true' if repair else 'false'}",
+            "-p", "region_indexed_feedback:=true",
         ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=directory)
 
     def wait_until(condition, timeout, stage):
@@ -108,23 +118,32 @@ def compile_plan(scenario, driver, executor, directory, check_running, graph_top
                 raise RuntimeError(f"OmniPlanner exited or timed out during {stage}. See {log_path}")
             executor.spin_once(timeout_sec=STEP)
 
-    timer = driver.create_timer(1.0, publish_snapshot)
+    timer = driver.create_timer(1.0, lambda: snapshots.publish(payload))
     try:
-        publish_snapshot()
+        snapshots.publish(payload)
         wait_until(lambda: goals.get_subscription_count() and ready
-                   and ready[-1].status == NodeInfoMsg.NOMINAL and "Ready to plan" in ready[-1].notes,
+                   and ready[-1].status == NodeInfoMsg.NOMINAL and "Ready to plan" in ready[-1].notes
+                   and (requests is None or requests.get_subscription_count()),
                    20, "snapshot and goal subscription discovery")
         timer.cancel()
-        print(f"Planning goal {scenario.goal}", flush=True)
         goals.publish(PddlGoalMsg(robot_id=scenario.world.robot.name, pddl_goal=scenario.goal))
-        wait_until(lambda: plans, 80, "plan compilation")
-        plan = plans[0]
-        if not plan.plan_id or not plan.plan_id.isprintable() or any(
-            char.isspace() for char in plan.plan_id
-        ) or plan.robot_name != scenario.world.robot.name or not plan.actions:
-            raise RuntimeError("OmniPlanner returned an invalid plan identity or empty plan")
-        ground_planner_manipulation(plan, graph, scenario.world)
-        return plan
+        yield plans, statuses, requests, wait_until
     finally:
         driver.destroy_timer(timer)
         stop(process)
+
+
+def validate_plan(plan, robot):
+    if (not plan.plan_id or not plan.plan_id.isprintable() or any(
+            char.isspace() for char in plan.plan_id)
+            or plan.robot_name != robot or not plan.actions):
+        raise RuntimeError("OmniPlanner returned an invalid plan identity or empty plan")
+
+
+def compile_plan(scenario, driver, executor, directory, check_running, graph_topic):
+    with planner_session(scenario, driver, executor, directory, check_running, graph_topic) as session:
+        plans, _, _, wait_until = session
+        wait_until(lambda: plans, 80, "plan compilation")
+        plan = plans[0]
+        validate_plan(plan, scenario.world.robot.name)
+        return plan

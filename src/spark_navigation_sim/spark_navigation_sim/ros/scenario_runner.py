@@ -35,6 +35,10 @@ def new_simulation(scenario):
 
 
 def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, check_running, graph_topic):
+    if scenario.data.get("replanning", False):
+        from .repair_runner import run_repair_mission
+
+        return run_repair_mission(scenario, robot, node, publisher, recorder, check_running, graph_topic, executor)
     received = []
     desired_id = None
     sim = robot.sim

@@ -30,6 +30,7 @@ make run SCENARIO=scenarios/planning/my_office_mission.yaml VISUALIZATION=none
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
 | `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
 | `events` | Optional timed edge closures and reopenings. |
+| `replanning` | Optional Boolean for PDDL scenarios. Set to `true` to repair an interrupted plan. |
 | `expected` | Optional expected `terminal_status` (`SUCCESS` or `FAILED`) and `reason`. By default, all actions must succeed. |
 | `seed` | Optional nonnegative integer recorded with the run. Defaults to `0`. |
 
@@ -67,7 +68,7 @@ For a PDDL scenario, add positions under the existing `initial_state` mapping al
 
 ```yaml
 objects:
-  o109: [-5.5192413330078125, 38.42173767089844, 1.2]
+  o109: {x: -5.501186270713806, y: 38.25275684356689, z: 1.3}
 ```
 
 Use lowercase object IDs such as `o109` and XYZ coordinates in the world frame. OmniPlanner assigns objects to their nearest places from those coordinates. Starting another attempt imports the source graph and applies the same overrides again.
@@ -78,7 +79,7 @@ With `RegionObjectRearrangementDomain_ExplicitState`, use `object-in-place` with
 make run SCENARIO=scenarios/planning/office_test.yaml VISUALIZATION=none
 ```
 
-On success, `task_state.json` records `o77` as inspected and `o109` at waypoint `P68897`. For PDDL plans, the runner resolves the planner's planar pickup target from the scene graph and the placement height from the destination in the simulator world. The executor still validates the target against the simulated object position and its 0.75 m reach.
+On success, `task_state.json` records `o77` as inspected and `o109` at waypoint `P68897`. The planner selects a directly adjacent DSG stance for each pickup and placement and sends separate 3D robot and target points. The executor checks both points against the simulated pose and its 0.75 m reach.
 
 ## Write a scripted action sequence
 
@@ -107,4 +108,4 @@ expected:
   reason: blocked_path
 ```
 
-A closure takes effect even if the robot is already on the edge. It changes simulated traversal. The graph published by Heracles reflects the database, and the compiled plan continues until it finishes or fails. To compare the two simulators, schedule the closure before either robot reaches that leg. [Complete corridor closure scenario](../scenarios/validation/corridor_closure.yaml)
+A closure takes effect even if the robot is already on the edge. It changes simulated traversal. The graph published by Heracles reflects the database. With `replanning: true`, a failed traversal triggers a replacement solve using the current blocked edge list, and `compiled_plans.jsonl` records each plan. Schedule the closure before the robot enters the edge to test a detour. If the robot is already on a blocked edge, the scenario ends with `blocked_while_on_edge`. [Complete corridor closure scenario](../scenarios/validation/corridor_closure.yaml)
