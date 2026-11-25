@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -73,73 +74,145 @@ def test_pddl_scenario_uses_the_overridden_robot_start(tmp_path):
     assert 0 < timing["pddl_solver_s"] <= timing["total_plan_s"]
 
 
-@pytest.mark.parametrize("simulator", ["minimalist", pytest.param("physics", marks=pytest.mark.physics)])
-@pytest.mark.parametrize(("name", "checkpoints", "finish", "inspected"), [
-    ("office_eastbound_checkpoints", ("P65233", "P65230"), "P65229", []),
-    ("office_corner_survey", ("P194613", "P194615"), "P195521", ["o383"]),
-    ("courtyard_diagonal_sweep", ("P83730", "P83729"), "P5951", []),
-])
-def test_pddl_scenario_visits_checkpoints_and_finishes(name, checkpoints, finish, inspected, simulator, tmp_path):
+def run_office_demo(scenario, output, simulator="minimalist", timeout=135):
     process = subprocess.run(
-        ["bash", "scripts/shell/run_scenario.sh", f"scenarios/planning/{name}.yaml", "--simulator", simulator,
-         "--visualization", "none", "--output", str(tmp_path)],
-        cwd=ROOT, capture_output=True, text=True, timeout=550,
+        ["bash", "scripts/shell/run_scenario.sh", str(scenario), "--simulator", simulator,
+         "--visualization", "none", "--output", str(output)],
+        cwd=ROOT, capture_output=True, text=True, timeout=timeout,
     )
     assert process.returncode == 0, process.stdout + process.stderr
-    directory, = (tmp_path / "runs").iterdir()
+    directory, = (output / "runs").iterdir()
     result = json.loads((directory / "result.json").read_text())
-    assert result["mission_completion_success"]
+    assert result["mission_completion_success"] is True
     assert (directory / "compiled_plan.json").is_file()
     assert not (directory / "resolved_actions.yaml").exists()
+    return directory
+
+
+def read_rows(directory, filename):
+    return [json.loads(line) for line in (directory / filename).read_text().splitlines()]
+
+
+def waypoint_position(directory, name, axes="xy"):
     world = yaml.safe_load((directory / "resolved_world.yaml").read_text())
-    waypoints = world["navigation"]["waypoints"]
-    expected = {name: (waypoints[name]["x"], waypoints[name]["y"]) for name in (*checkpoints, finish)}
-    rows = [json.loads(line) for line in (directory / "executed_actions.jsonl").read_text().splitlines()]
-    assert all(row["status"] == "SUCCESS" for row in rows)
-    assert [row["action_type"] for row in rows if row["action_type"] != "FOLLOW"] == ["GAZE"] * len(inspected)
-    assert [row["object_id"] for row in rows if row["action_type"] == "GAZE"] == inspected
-    follows = [row for row in rows if row["action_type"] == "FOLLOW"]
-    assert len(follows) >= 3
-    reached = {tuple(point) for row in follows for point in row["reached"]}
-    assert reached.issuperset(expected[name] for name in checkpoints)
-    assert tuple(rows[-1]["reached"][-1]) == expected[finish]
+    point = world["navigation"]["waypoints"][name]
+    return [point[axis] for axis in axes]
+
+
+@pytest.mark.parametrize("simulator", ["minimalist", pytest.param("physics", marks=pytest.mark.physics)])
+def test_office_planner_reaches_a_nearby_waypoint(tmp_path, simulator):
+    directory = run_office_demo("scenarios/planning/reach_nearby_waypoint.yaml", tmp_path, simulator)
+    rows = read_rows(directory, "executed_actions.jsonl")
+    assert all(row["action_type"] == "FOLLOW" and row["status"] == "SUCCESS" for row in rows)
+    reached = [point for row in rows for point in row["reached"]]
+    assert sum(start != end for start, end in pairwise(reached)) > 5
+    assert reached[-1] == waypoint_position(directory, "P189060")
     metrics = json.loads((directory / "metrics.json").read_text())
+    assert metrics["distance_traveled_m"] > 4
     assert metrics["goal_position_error_m"] <= (0.09 if simulator == "physics" else 0)
 
 
-@pytest.mark.parametrize("pickup_xyz", [None, [-5.495691251754761, 38.201327896118165, 1.4]])
-def test_office_pddl_scenario_inspects_and_relocates(tmp_path, pickup_xyz):
-    source = ROOT / "scenarios/planning/office_test.yaml"
-    scenario = yaml.safe_load(source.read_text())
-    for key in ("dsg", "world"):
-        scenario[key] = str((source.parent / scenario[key]).resolve())
+def test_office_patrol_visits_checkpoint_and_bypasses_excluded_places(tmp_path):
+    directory = run_office_demo("scenarios/planning/patrol_north_to_south.yaml", tmp_path, timeout=270)
+    rows = read_rows(directory, "executed_actions.jsonl")
+    assert all(row["action_type"] in {"FOLLOW", "GAZE"} and row["status"] == "SUCCESS" for row in rows)
+    follows = [row for row in rows if row["action_type"] == "FOLLOW"]
+    reached = {tuple(point) for row in follows for point in row["reached"]}
+    assert tuple(waypoint_position(directory, "P88830")) in reached
+    for excluded in ("P68227", "P67082", "P49951"):
+        assert tuple(waypoint_position(directory, excluded)) not in reached
+    assert follows[-1]["reached"][-1] == waypoint_position(directory, "P114651")
+    metrics = json.loads((directory / "metrics.json").read_text())
+    assert metrics["distance_traveled_m"] > 35
+
+
+def test_office_planner_inspects_workstation(tmp_path):
+    directory = run_office_demo("scenarios/planning/inspect_workstation.yaml", tmp_path)
+    rows = read_rows(directory, "executed_actions.jsonl")
+    assert all(row["status"] == "SUCCESS" for row in rows)
+    assert rows[0]["action_type"] == "FOLLOW"
+    gaze, = (row for row in rows if row["action_type"] != "FOLLOW")
+    assert (gaze["action_type"], gaze["object_id"]) == ("GAZE", "o383")
+    state = json.loads((directory / "task_state.json").read_text())
+    assert state["inspected"] == ["o383"]
+
+
+@pytest.mark.parametrize("pickup_xyz", [None, [-3.94, 34.65, 1.38]])
+def test_office_planner_relocates_swivel_chair(tmp_path, pickup_xyz):
+    source = ROOT / "scenarios/planning/relocate_swivel_chair.yaml"
+    path = source
     if pickup_xyz is not None:
-        scenario["initial_state"]["objects"] = {"o109": dict(zip(("x", "y", "z"), pickup_xyz))}
-    path = tmp_path / "scenario.yaml"
-    path.write_text(yaml.safe_dump(scenario))
-    process = subprocess.run(
-        ["bash", "scripts/shell/run_scenario.sh", str(path),
-         "--visualization", "none", "--output", str(tmp_path)],
-        cwd=ROOT, capture_output=True, text=True, timeout=135,
-    )
-    assert process.returncode == 0, process.stdout + process.stderr
-    directory, = (tmp_path / "runs").iterdir()
-    rows = [json.loads(line) for line in (directory / "executed_actions.jsonl").read_text().splitlines()]
+        scenario = yaml.safe_load(source.read_text())
+        for key in ("dsg", "world"):
+            scenario[key] = str((source.parent / scenario[key]).resolve())
+        scenario["initial_state"]["objects"] = {"o158": dict(zip("xyz", pickup_xyz))}
+        path = tmp_path / "scenario.yaml"
+        path.write_text(yaml.safe_dump(scenario))
+    directory = run_office_demo(path, tmp_path)
+    rows = read_rows(directory, "executed_actions.jsonl")
     assert {row["action_type"] for row in rows} == {"FOLLOW", "GAZE", "PICK", "PLACE"}
     assert all(row["status"] == "SUCCESS" for row in rows)
     plan = json.loads((directory / "compiled_plan.json").read_text())
     pickup, = (action for action in plan["actions"] if action["kind"] == "PICK")
-    expected_pick = scenario["initial_state"]["objects"]["o109"]
-    assert pickup["target"] == pytest.approx([expected_pick[axis] for axis in ("x", "y", "z")])
+    world = yaml.safe_load((directory / "resolved_world.yaml").read_text())
+    expected_pick = world["objects"]["o158"]
+    assert pickup["target"] == pytest.approx([expected_pick[axis] for axis in "xyz"])
     assert pickup["robot_point"][:2] != pickup["target"][:2]
     place, = (action for action in plan["actions"] if action["kind"] == "PLACE")
     assert place["robot_point"][:2] != place["target"][:2]
     state = json.loads((directory / "task_state.json").read_text())
-    assert "o77" in state["inspected"]
+    assert "o158" in state["inspected"]
     assert state["held_object"] is None
-    world = yaml.safe_load((directory / "resolved_world.yaml").read_text())
-    destination = world["navigation"]["waypoints"]["P68897"]
-    assert state["objects"]["o109"] == [destination[axis] for axis in ("x", "y", "z")]
+    assert state["objects"]["o158"] == waypoint_position(directory, "P68900", "xyz")
+
+
+def test_office_planner_delivers_box_and_keeps_source_waypoint_clear(tmp_path):
+    directory = run_office_demo("scenarios/planning/deliver_supply_box.yaml", tmp_path, timeout=195)
+    rows = read_rows(directory, "executed_actions.jsonl")
+    assert all(row["status"] == "SUCCESS" for row in rows)
+    assert [(row["action_type"], row["object_id"]) for row in rows if row["action_type"] != "FOLLOW"] == [
+        ("GAZE", "o372"), ("PICK", "o372"), ("PLACE", "o372"),
+    ]
+    follows = [row for row in rows if row["action_type"] == "FOLLOW"]
+    excluded = waypoint_position(directory, "P194366")
+    assert all(excluded not in row["reached"] for row in follows)
+    assert follows[-1]["reached"][-1] == waypoint_position(directory, "P206437")
+    state = json.loads((directory / "task_state.json").read_text())
+    assert state["inspected"] == ["o372"]
+    assert state["held_object"] is None
+    assert state["objects"]["o372"] == waypoint_position(directory, "P206436", "xyz")
+
+
+def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path):
+    directory = run_office_demo("scenarios/planning/detour_with_swivel_chair.yaml", tmp_path, timeout=240)
+    first, replacement = read_rows(directory, "compiled_plans.jsonl")
+    assert first["plan_id"] != replacement["plan_id"]
+    rows = read_rows(directory, "executed_actions.jsonl")
+    first_rows = [row for row in rows if row["plan_id"] == first["plan_id"]]
+    assert first_rows[0]["action_type"] == "FOLLOW" and first_rows[0]["status"] == "SUCCESS"
+    assert [(row["action_type"], row["object_id"]) for row in first_rows
+            if row["status"] == "SUCCESS" and row["action_type"] != "FOLLOW"] == [
+        ("GAZE", "o158"), ("PICK", "o158"),
+    ]
+    blocked, = (row for row in first_rows if row["status"] == "FAILED")
+    assert (blocked["action_type"], blocked["detail"]) == ("FOLLOW", "blocked_path")
+    repaired_rows = [row for row in rows if row["plan_id"] == replacement["plan_id"]]
+    assert all(row["status"] == "SUCCESS" for row in repaired_rows)
+    assert [row["action_type"] for row in repaired_rows if row["action_type"] != "FOLLOW"] == ["PLACE"]
+    event, = read_rows(directory, "world_events.jsonl")
+    assert (event["type"], event["obstacle_id"]) == ("add_obstacle", "aisle_barrier")
+    assert len(event["blocked_edges"]) > 1
+    closed_edges = {
+        frozenset(tuple(waypoint_position(directory, name)) for name in edge)
+        for edge in event["blocked_edges"]
+    }
+    reached = [tuple(point) for row in repaired_rows for point in row["reached"]]
+    traversed = [frozenset((start, end)) for start, end in pairwise(reached) if start != end]
+    assert len(traversed) > 5
+    assert not closed_edges.intersection(traversed)
+    state = json.loads((directory / "task_state.json").read_text())
+    assert state["held_object"] is None
+    assert state["objects"]["o158"] == waypoint_position(directory, "P68900", "xyz")
 
 
 @pytest.mark.parametrize("detour", [True, False])

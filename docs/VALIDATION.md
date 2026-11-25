@@ -28,6 +28,6 @@ Set `TEST_SUITE=graph`, `planner`, or `physics` to run one suite. The physics su
 make test-integration TEST_SUITE=graph DSG=/home/spark/data/scenes/my_scene.json
 ```
 
-Run `make test-integration TEST_SUITE=planner` to verify that scenario object overrides reach OmniPlanner and that subsequent database edits appear on the Heracles ROS topic. It also tests adjacent manipulation, replacement routing after a closure, resuming while holding an object, and an unsolvable closure. The tests capture `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` under `output/integration-tests.*/results/`.
+Run `make test-integration TEST_SUITE=planner` to exercise the Office planning demos and verify that scenario object overrides reach OmniPlanner. The suite checks that the nearby waypoint route covers more than five edges, the patrol skips excluded waypoints, and the supply box reaches its drop-off. It also checks that the chair detour avoids every edge closed by the barrier and resumes with the chair still held. The tests cover an unsolvable closure and capture `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` under `output/integration-tests.*/results/` when checking Heracles graph updates.
 
 Run `make interfaces` to capture the installed ROS message definitions and live executor and planner topics. [ROS integration](INTERFACES.md)

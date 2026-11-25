@@ -1,0 +1,18 @@
+# Patrol from the northwest office to the south end via the central passage.
+# Bypass three waypoints along the west work area.
+schema_version: 1
+scenario_id: patrol_north_to_south
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: -13.623077392578125
+    y: 37.659610748291016
+    yaw: -1.1134290009345666
+max_duration_s: 150
+pddl_goal: >-
+  (and (visited-place p88830)
+       (not (visited-place p68227))
+       (not (visited-place p67082))
+       (not (visited-place p49951))
+       (at-place p114651))

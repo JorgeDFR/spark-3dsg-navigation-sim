@@ -1,0 +1,12 @@
+# From P194613, follow the east office route to P189060.
+schema_version: 1
+scenario_id: reach_nearby_waypoint
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: 20.023242950439453
+    y: 28.17534828186035
+    yaw: -0.24199615136658778
+max_duration_s: 60
+pddl_goal: (at-place p189060)

@@ -1,0 +1,17 @@
+# Inspect the supply box (o372), deliver it to the far-east desk area, and finish nearby.
+# Approach the box from the aisle and leave its source waypoint clear of robot traffic.
+schema_version: 1
+scenario_id: deliver_supply_box
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: 19.306180953979492
+    y: 28.190452575683594
+    yaw: 2.0880009010816845
+max_duration_s: 75
+pddl_goal: >-
+  (and (not (suspicious o372))
+       (object-in-place o372 p206436)
+       (not (visited-place p194366))
+       (at-place p206437))

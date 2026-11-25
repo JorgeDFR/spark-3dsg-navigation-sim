@@ -1,6 +1,7 @@
 """ROS transport, robot TF and markers for the deterministic executor."""
 
 import argparse
+from itertools import product
 from math import cos, sin
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from ..adapters.dcist_messages import read_plan, write_done, write_result
 from ..domain.motion import STEP, Simulation
 from ..io.scenario_schema import InputError, load_scenario
-from .marker_palette import BLOCKED_EDGE, OPEN_EDGE, ROBOT_FOOTPRINT
+from .marker_palette import BLOCKED_EDGE, OBSTACLE_BOX, OPEN_EDGE, ROBOT_FOOTPRINT
 from .plan_output import show_plan, show_result
 
 # A failed or replaced plan can publish every remaining result in one callback.
@@ -138,6 +139,25 @@ class ExecutorNode(Node):
             if not routes.points:
                 routes.action = Marker.DELETE
             markers.append(routes)
+        boxes = Marker(id=0, ns="obstacle_boxes", type=Marker.LINE_LIST, header=robot.header)
+        boxes.pose.orientation.w = 1.0
+        boxes.scale.x = 0.035
+        boxes.color.r, boxes.color.g, boxes.color.b, boxes.color.a = OBSTACLE_BOX
+        for obstacle in sim.world.obstacles.values():
+            corners = [
+                Point(x=x, y=y, z=z)
+                for x, y, z in product(*(
+                    (center - size / 2, center + size / 2)
+                    for center, size in zip(obstacle.center, obstacle.size)
+                ))
+            ]
+            for index, corner in enumerate(corners):
+                for axis_bit in (1, 2, 4):
+                    if (index & axis_bit) == 0:
+                        boxes.points.extend((corner, corners[index | axis_bit]))
+        if not boxes.points:
+            boxes.action = Marker.DELETE
+        markers.append(boxes)
         self.markers.publish(MarkerArray(markers=markers))
 
     def publish_results(self) -> None:

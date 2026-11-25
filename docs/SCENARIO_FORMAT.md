@@ -3,7 +3,7 @@
 Start from a bundled mission and keep the copy in the same directory so its relative paths continue to work.
 
 ```bash
-cp scenarios/planning/office_corner_survey.yaml scenarios/planning/my_office_mission.yaml
+cp scenarios/planning/reach_nearby_waypoint.yaml scenarios/planning/my_office_mission.yaml
 ```
 
 Open the copy, set a new `scenario_id`, and edit the starting pose or goal. Then validate and run it.
@@ -29,7 +29,7 @@ make run SCENARIO=scenarios/planning/my_office_mission.yaml VISUALIZATION=none
 | `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
 | `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
-| `events` | Optional timed edge closures and reopenings. |
+| `events` | Optional timed obstacles, edge closures, and reopenings. |
 | `replanning` | Optional Boolean for PDDL scenarios. Set to `true` to repair an interrupted plan. |
 | `expected` | Optional expected `terminal_status` (`SUCCESS` or `FAILED`) and `reason`. By default, all actions must succeed. |
 | `seed` | Optional nonnegative integer recorded with the run. Defaults to `0`. |
@@ -53,33 +53,44 @@ To author a route by hand, use `navigation.source: explicit_route_graph` and lis
 
 ## Set a planning goal
 
-Use lowercase scene graph symbols in PDDL. For example, use `p194613` for the waypoint `P194613`. Use `visited-place` for checkpoints in any order and `at-place` for the final location.
+Set `pddl_goal` to a parenthesized PDDL expression for the bundled `RegionObjectRearrangementDomain_ExplicitState` domain. Use `and` to require several conditions and `not` to negate a condition. For multiline goals, use YAML's folded scalar `>-`. All conjuncts must hold at the end of the plan. Their order in the expression imposes no action sequence.
 
-```yaml
-pddl_goal: >-
-  (and (visited-place p194613)
-       (visited-place p194615)
-       (at-place p195521))
-```
+Use lowercase scene graph symbols. In the table, `p`, `s`, and `t` stand for `MESH_PLACES` waypoints such as `p123`, `o` stands for an `OBJECTS` node such as `o45`, and `r` stands for a `ROOMS` node such as `r6`. Substitute IDs from your graph. Region predicates use the graph's parent links from waypoints to rooms.
 
-Use robot `hilbert` with the bundled planner. Every waypoint in a planning world must have a distinct, quoted decimal `dsg_node` ID that refers to a `MESH_PLACES` node. Its XY position must match the graph within 2 cm. Generated worlds supply these bindings. [Complete Office planning scenario](../scenarios/planning/office_corner_survey.yaml)
+### Mission predicates
 
-For a PDDL scenario, add positions under the existing `initial_state` mapping alongside `robot_pose`. For example, this moves the Office chair and translates its bounding box before Heracles publishes the first snapshot.
+| Predicate | What it requires |
+| --- | --- |
+| `(at-place p)` | The robot finishes at waypoint `p`. |
+| `(at-object o)` | The robot finishes at the waypoint associated with object `o`. |
+| `(in-region r)` | The robot finishes at a waypoint that belongs to region `r`. |
+| `(visited-place p)` | The route visits waypoint `p`. |
+| `(visited-object o)` | The route visits the waypoint associated with object `o`. |
+| `(visited-region r)` | The route visits a waypoint that belongs to region `r`. |
+| `(object-in-place o p)` | Object `o` ends at waypoint `p`. A different destination requires a pickup and placement. |
+| `(holding o)` | The robot finishes with object `o` in its gripper. |
+| `(hand-full)` | The gripper is occupied. Use `(not (hand-full))` to require an empty gripper. |
+| `(suspicious o)` | The planner still flags object `o` for inspection. Use `(not (suspicious o))` to clear the flag with a gaze action if it was set. |
 
-```yaml
-objects:
-  o109: {x: -5.501186270713806, y: 38.25275684356689, z: 1.3}
-```
+Negating a `visited-*` predicate also tells the grounder to exclude the relevant waypoints when building routes. For `visited-object` this is the object's associated waypoint, and for `visited-region` it is the waypoints that belong to the region. Visiting an object is a navigation condition. To require an inspection of a flagged object, use the negated `suspicious` predicate.
 
-Use lowercase object IDs such as `o109` and XYZ coordinates in the world frame. OmniPlanner assigns objects to their nearest places from those coordinates. Starting another attempt imports the source graph and applies the same overrides again.
+### Predicates supplied by the grounder
 
-With `RegionObjectRearrangementDomain_ExplicitState`, use `object-in-place` with a destination different from the object's current waypoint to require pickup and placement. Use `(not (suspicious o77))` to require a gaze action when the planner marks `o77` suspicious. Run the [Office inspection and relocation scenario](../scenarios/planning/office_test.yaml) with:
+The domain also defines the predicates below. The default grounder selects which graph symbols to include using the mission predicates above. To refer to a specific symbol in one of these auxiliary predicates, also reference it through a mission predicate.
 
-```bash
-make run SCENARIO=scenarios/planning/office_test.yaml VISUALIZATION=none
-```
+| Predicate | Meaning |
+| --- | --- |
+| `(place-in-region p r)` | Waypoint `p` belongs to region `r`. |
+| `(connected s t)` | The grounded planner graph records a route segment as `s` to `t`. Navigation can use either direction. |
+| `(adjacent p t)` | Waypoint `t` is a directly adjacent stance for interacting with waypoint `p`. |
+| `(initial-pick-reachable o t)` | The initial position of object `o` is within grasping reach from stance `t`. |
+| `(place-reachable p t)` | The position of waypoint `p` is within manipulation reach from stance `t`. |
+| `(placed o)` | A placement action has put down object `o` during the mission. |
+| `(unsafe-place p)` | The planner has marked waypoint `p` unsafe due to a suspicious object. Inspection can clear this flag. |
 
-On success, `task_state.json` records `o77` as inspected and `o109` at waypoint `P68897`. The planner selects a directly adjacent DSG stance for each pickup and placement and sends separate 3D robot and target points. The executor checks both points against the simulated pose and its 0.75 m reach.
+Use robot `hilbert` with the bundled planner. Each world waypoint needs a distinct, quoted decimal `dsg_node` ID for its `MESH_PLACES` node and XY coordinates within 2 cm of that node. Generated worlds supply these bindings.
+
+To override an object's starting position, set `initial_state.objects` with lowercase object IDs and XYZ coordinates in the world frame. Heracles shifts the object and its bounding box before publishing the first snapshot. OmniPlanner associates objects with their nearest waypoints and checks pickup and placement reach from adjacent stances. Each retry reapplies the starting overrides.
 
 ## Write a scripted action sequence
 
@@ -94,18 +105,33 @@ In the file named by `actions`, set `schema_version: 1`, a unique `plan_id`, and
 
 For pick and place, stop within the world tolerance of `robot_point` and keep the target within 0.75 m of the simulated base. Check the final object positions and gripper state in `task_state.json`. [Corridor actions](../examples/action_sequences/corridor_checkpoints.yaml), [Inspection and relocation actions](../examples/action_sequences/inspect_and_relocate.yaml)
 
-## Schedule a route closure
+## Schedule an obstacle
 
-Use `block_edge` or `unblock_edge` with the two endpoint names of an existing edge. Specify positive ticks in ascending order within the time budget. One tick represents 0.1 seconds of simulated time. Events on the same tick apply in file order before motion.
+Run the chair detour to see a barrier close the direct aisle before the robot tries to cross it.
+
+```bash
+make run SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
+```
+
+RViz shows the obstacle's orange bounding box and the blocked traversability edges in red. The replacement plan takes the north aisle with the chair already in the gripper. Run [relocate_swivel_chair.yaml](../scenarios/planning/relocate_swivel_chair.yaml) to compare the same start and goal with the aisle open.
+
+Use `add_obstacle` with an `obstacle_id`, an XYZ `center`, and a positive XYZ `size`. The size gives the full dimensions in meters along the map axes. Each traversal edge closes if its 3D segment touches the box after horizontal expansion by the robot's `footprint_radius_m` plus `expansion_m` on each side. The extra margin defaults to zero and must be nonnegative. Align the box's vertical extent with the route elevation. Waypoints without `z` use zero.
 
 ```yaml
 events:
-  - tick: 55
-    type: block_edge
-    edge: [P72327, P72325]
-expected:
-  terminal_status: FAILED
-  reason: blocked_path
+  - tick: 25
+    type: add_obstacle
+    obstacle_id: aisle_barrier
+    center: {x: -5.1, y: 34.7, z: 1.55}
+    size: {x: 0.35, y: 2.3, z: 1.3}
+    expansion_m: 0.1
+  - tick: 150
+    type: remove_obstacle
+    obstacle_id: aisle_barrier
 ```
 
-A closure takes effect even if the robot is already on the edge. It changes simulated traversal. The graph published by Heracles reflects the database. With `replanning: true`, a failed traversal triggers a replacement solve using the current blocked edge list, and `compiled_plans.jsonl` records each plan. Schedule the closure before the robot enters the edge to test a detour. If the robot is already on a blocked edge, the scenario ends with `blocked_while_on_edge`. [Complete corridor closure scenario](../scenarios/validation/corridor_closure.yaml)
+Use each ID for one active obstacle at a time. Removing an obstacle reopens only the edges clear of other obstacles and explicit closures. For exact control in a scripted test, use `block_edge` or `unblock_edge` with `edge: [P72327, P72325]` or the endpoints of another existing edge. [Scripted corridor closure](../scenarios/validation/corridor_closure.yaml)
+
+Specify positive ticks in ascending order within the time budget. Each tick represents 0.1 seconds of simulated time. Events on the same tick apply in file order before motion.
+
+Both simulator backends enforce these closures at the route level. Heracles continues to publish the semantic graph independently. With `replanning: true`, a traversal that attempts to use a blocked edge reports `blocked_path` and triggers a replacement solve using the current blocked edge list. Schedule the closure before the robot enters the affected edge. If it is already on a blocked edge when the plan fails, the scenario ends with `blocked_while_on_edge`. Check `world_events.jsonl` for the box and affected, newly blocked, and reopened edges, and `compiled_plans.jsonl` for the replacement route.

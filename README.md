@@ -22,15 +22,18 @@ Set `SCENARIO` to one of the paths below. Add `VISUALIZATION=none` to run it hea
 
 | Demo | Scenario | What to expect |
 | --- | --- | --- |
-| Office corridor checkpoints | [scenarios/validation/corridor_checkpoints.yaml](scenarios/validation/corridor_checkpoints.yaml) | Follow a scripted route through the Office. |
-| Office corridor closure | [scenarios/validation/corridor_closure.yaml](scenarios/validation/corridor_closure.yaml) | A timed edge closure stops the mission with `blocked_path`. |
-| Office inspect and relocate | [scenarios/validation/inspect_and_relocate.yaml](scenarios/validation/inspect_and_relocate.yaml) | Inspect targets, move an object, and inspect its new location. |
-| Office corner survey | [scenarios/planning/office_corner_survey.yaml](scenarios/planning/office_corner_survey.yaml) | Plan visits to two checkpoints and finish at a third location. |
-| Office eastbound checkpoints | [scenarios/planning/office_eastbound_checkpoints.yaml](scenarios/planning/office_eastbound_checkpoints.yaml) | Plan an eastbound mission from a different Office starting point. |
-| Courtyard diagonal sweep | [scenarios/planning/courtyard_diagonal_sweep.yaml](scenarios/planning/courtyard_diagonal_sweep.yaml) | Plan a checkpoint mission across the MIT Courtyard. |
+| Corridor checkpoints | [corridor_checkpoints.yaml](scenarios/validation/corridor_checkpoints.yaml) | Follow a scripted Office route. |
+| Reach a nearby waypoint | [reach_nearby_waypoint.yaml](scenarios/planning/reach_nearby_waypoint.yaml) | Follow an Office route of at least eight edges from a single PDDL goal. |
+| Relocate a swivel chair | [relocate_swivel_chair.yaml](scenarios/planning/relocate_swivel_chair.yaml) | Approach from the open north aisle, pick up the chair, and stage it by the cabinets. |
+| Deliver a supply box | [deliver_supply_box.yaml](scenarios/planning/deliver_supply_box.yaml) | Follow the route, inspect the box, pick it up, and set it down by the far-east desk. |
+| Detour while carrying a chair | [detour_with_swivel_chair.yaml](scenarios/planning/detour_with_swivel_chair.yaml) | A timed barrier closes the direct aisle. RViz shows its orange box and the blocked edges in red as the robot replans around it. |
+
+Browse all [Office planning scenarios](scenarios/planning/) and [scripted validation scenarios](scenarios/validation/).
+
+To add a timed barrier to your own mission, see [Schedule an obstacle](docs/SCENARIO_FORMAT.md#schedule-an-obstacle).
 
 ```bash
-make run SCENARIO=scenarios/planning/office_corner_survey.yaml VISUALIZATION=none
+make run SCENARIO=scenarios/planning/deliver_supply_box.yaml VISUALIZATION=none
 ```
 
 Planning runs import the scenario's scene graph into Heracles before sending the PDDL goal. Set `initial_state.objects` to relocate graph objects at startup. [Scenario configuration](docs/SCENARIO_FORMAT.md#set-a-planning-goal) · [ROS topic and database access](docs/INTERFACES.md#read-or-update-the-planning-graph)
@@ -60,8 +63,8 @@ make summarize RUN=output/runs/RUN_ID
 | `metrics.json` | Distance traveled, simulated and wall-clock time, and action totals |
 | `planning_timings.jsonl` | One record per PDDL plan request, including replacements |
 | `executed_actions.jsonl` and `robot_poses.csv` | Per-action results and the robot's trajectory |
-| `world_events.jsonl` | Route closures and reopenings |
-| `compiled_plan.json` and `logs/omniplanner.log` | The generated action sequence and the planner log |
+| `world_events.jsonl` | Obstacle boxes, route closures, and reopenings |
+| `compiled_plan.json`, `compiled_plans.jsonl`, and `logs/omniplanner.log` | The latest action sequence, plan history when replanning is enabled, and the planner log |
 | `task_state.json` | Object locations, the held object, and inspected objects for plans with task actions |
 | `resolved_*.yaml` and `source_graph.sha256` | Inputs used for the attempt and the scene graph checksum |
 

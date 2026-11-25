@@ -310,7 +310,8 @@ def rviz_session(scenario, options, driver, executor, robot, directory):
         namespace = driver.get_namespace().rstrip("/")
         robot_topic = f"{namespace}/sim/markers"
         action_topic = f"{namespace}/sim/action_markers"
-        robot_display = display("Traversability and robot footprint", "MarkerArray", robot_topic, latched=False)
+        robot_display = display("Traversability, obstacles and robot footprint", "MarkerArray", robot_topic,
+                                latched=False)
         displays = [robot_display, display("Plan and task state", "MarkerArray", action_topic)]
         topics = [robot_topic, action_topic]
         rviz_name = f"spark_rviz_{uuid4().hex}"

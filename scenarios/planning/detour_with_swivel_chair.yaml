@@ -1,0 +1,22 @@
+# Move the chair via the north aisle when a barrier closes the direct aisle.
+schema_version: 1
+scenario_id: detour_with_swivel_chair
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: -4.0097575187683105
+    y: 36.1109733581543
+    yaw: -1.5436383292438345
+max_duration_s: 100
+pddl_goal: >-
+  (object-in-place o158 p78989)
+replanning: true
+events:
+  # The barrier appears during the approach and blocks the planned route after pickup.
+  - tick: 25
+    type: add_obstacle
+    obstacle_id: aisle_barrier
+    center: {x: -6.0, y: 32.5, z: 1.5}
+    size: {x: 5.0, y: 0.5, z: 1.0}
+    expansion_m: 0.1

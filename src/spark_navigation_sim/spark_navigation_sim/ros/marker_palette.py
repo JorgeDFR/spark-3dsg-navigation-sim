@@ -2,6 +2,7 @@
 
 OPEN_EDGE = (0.46, 0.56, 0.63, 0.42)      # Muted slate
 BLOCKED_EDGE = (0.93, 0.30, 0.24, 0.96)   # Vermilion
+OBSTACLE_BOX = (1.00, 0.57, 0.18, 1.00)   # Orange
 ROBOT_FOOTPRINT = (0.12, 0.72, 0.68, 0.82)  # Teal
 
 ACTIVE_PATH = (1.00, 0.83, 0.23, 1.00)   # Gold

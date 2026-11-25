@@ -9,7 +9,7 @@ import pytest
 from spark_navigation_sim.domain.motion import STEP, Action, Plan, Simulation, normalize
 from spark_navigation_sim.domain.world import Event
 from spark_navigation_sim.io.results import RunRecorder
-from spark_navigation_sim.io.scenario_schema import InputError, load_scenario, load_world
+from spark_navigation_sim.io.scenario_schema import InputError, load_events, load_scenario, load_world
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,6 +64,69 @@ def test_events_at_same_tick_follow_input_order():
     sim, _ = execute(replace(config, events=events))
     assert [(row["old"], row["new"]) for row in sim.world_events] == [(False, True), (True, False)]
     assert sim.results[0].status == "SUCCESS"
+
+
+def test_expanded_obstacle_blocks_multiple_edges_and_stops_motion():
+    config = scenario()
+    events = load_events([{
+        "tick": 1, "type": "add_obstacle", "obstacle_id": "barrier",
+        "center": {"x": 0.78, "y": 0.38, "z": 0.25},
+        "size": {"x": 0.1, "y": 0.1, "z": 0.5}, "expansion_m": 0.05,
+    }], config.world, config.max_ticks)
+    sim, _ = execute(replace(config, events=events))
+    assert sim.results[0].detail == "blocked_path"
+    assert sim.distance == 0
+    assert sim.disturbance_tick == sim.stopped_tick == 1
+    assert sim.world.blocked == {("a", "b"), ("b", "c")}
+    assert sim.world_events[0]["blocked_edges"] == [("a", "b"), ("b", "c")]
+    assert set(sim.world.obstacles) == {"barrier"}
+    assert not config.world.obstacles and not config.world.blocked
+
+
+def test_removing_obstacles_respects_overlapping_boxes_and_explicit_closures():
+    config = scenario()
+    box = {"type": "add_obstacle", "center": {"x": 0.5, "y": 0.5, "z": 0.25},
+           "size": {"x": 0.45, "y": 0.45, "z": 0.5}}
+    events = load_events([
+        {"tick": 1, **box, "obstacle_id": "first"},
+        {"tick": 1, **box, "obstacle_id": "second"},
+        {"tick": 1, "type": "block_edge", "edge": ["a", "b"]},
+        {"tick": 1, "type": "remove_obstacle", "obstacle_id": "first"},
+        {"tick": 1, "type": "remove_obstacle", "obstacle_id": "second"},
+    ], config.world, config.max_ticks)
+    sim, _ = execute(replace(config, events=events))
+    assert not sim.world.obstacles
+    assert sim.world_events[3]["reopened_edges"] == []
+    assert sim.world_events[4]["reopened_edges"] == [("a", "d"), ("b", "c"), ("c", "d")]
+    assert sim.world.blocked == {("a", "b")}
+    assert sim.edge_blocked_at == {("a", "b"): 1}
+
+
+def test_obstacle_intersection_uses_waypoint_elevation():
+    world = scenario().world
+    events = load_events([{
+        "tick": 1, "type": "add_obstacle", "obstacle_id": "barrier",
+        "center": {"x": 0.5, "y": 0.0, "z": 1.0},
+        "size": {"x": 0.1, "y": 0.1, "z": 0.5},
+    }], world, 1)
+    assert world.obstacle_edges(events[0].obstacle) == set()
+    world.elevations.update(a=0.0, b=2.0)
+    assert world.apply(events[0])["blocked_edges"] == [("a", "b")]
+
+
+@pytest.mark.parametrize(("edit", "message"), [
+    (lambda box: box["size"].update(x=0), "size must be positive"),
+    (lambda box: box.update(expansion_m=-1), "must be non-negative"),
+    (lambda box: box["center"].update(z=float("inf")), "finite number"),
+    (lambda box: box.update(type="remove_obstacle"), "unexpected fields"),
+])
+def test_rejects_invalid_obstacle_events(edit, message):
+    config = scenario()
+    box = {"tick": 1, "type": "add_obstacle", "obstacle_id": "barrier",
+           "center": {"x": 0, "y": 0, "z": 0}, "size": {"x": 1, "y": 1, "z": 1}}
+    edit(box)
+    with pytest.raises(InputError, match=message):
+        load_events([box], config.world, config.max_ticks)
 
 
 def test_new_attempt_restores_state_from_the_same_scenario():

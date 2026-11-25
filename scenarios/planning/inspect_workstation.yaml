@@ -1,14 +1,12 @@
+# Approach the workstation and visually check its computer (o383).
 schema_version: 1
-scenario_id: office_corner_survey
+scenario_id: inspect_workstation
 dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
 world: ../../data/worlds/office.yaml
 initial_state:
   robot_pose:
     x: 19.306180953979492
     y: 28.190452575683594
-    yaw: -0.021061024817240377
-max_duration_s: 85
-pddl_goal: >-
-  (and (visited-place p194613)
-       (visited-place p194615)
-       (at-place p195521))
+    yaw: 1.0117721711002021
+max_duration_s: 25
+pddl_goal: (not (suspicious o383))

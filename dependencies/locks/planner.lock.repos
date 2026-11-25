@@ -3,7 +3,7 @@ repositories:
   omniplanner:
     type: git
     url: https://github.com/JorgeDFR/omniplanner.git
-    version: 4579915055d5e117b2fa547930b52c3af02fb6bb
+    version: 822d442f52c33e63be927f9175617d693c06aa88
   spark_config:
     type: git
     url: https://github.com/MIT-SPARK/Spark-Config.git

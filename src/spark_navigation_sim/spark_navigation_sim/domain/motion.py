@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from math import atan2, dist, isfinite, pi, tau
 
-from .world import EPSILON, Event, World, XY, XYZ, on_segment
+from .world import EPSILON, Event, ObstacleEvent, World, XY, XYZ, on_segment
 
 STEP = 0.1
 MANIPULATION_REACH = 0.75
@@ -45,9 +45,9 @@ class Result:
 
 
 class Simulation:
-    def __init__(self, world: World, events: tuple[Event, ...] = ()):
+    def __init__(self, world: World, events: tuple[Event | ObstacleEvent, ...] = ()):
         # Closures belong to this attempt, even when scenarios share the same layout.
-        self.world = replace(world, blocked=set(world.blocked))
+        self.world = replace(world, closed_edges=set(world.closed_edges), obstacles=dict(world.obstacles))
         self.point = world.robot.initial
         self.yaw = normalize(world.robot.yaw)
         self.events = iter(events)
@@ -215,13 +215,12 @@ class Simulation:
             return None
         self.tick += 1
         while self.next_event is not None and self.next_event.tick == self.tick:
-            event = self.next_event
-            change = self.world.apply(event)
-            self.world_events.append(change)
-            if change["new"] and not change["old"]:
-                self.edge_blocked_at[event.edge] = self.tick
-            if not change["new"]:
-                self.edge_blocked_at.pop(event.edge, None)
+            previous = self.world.blocked
+            self.world_events.append(self.world.apply(self.next_event))
+            for edge in self.world.blocked - previous:
+                self.edge_blocked_at[edge] = self.tick
+            for edge in previous - self.world.blocked:
+                self.edge_blocked_at.pop(edge, None)
             self.next_event = next(self.events, None)
 
         action = self.active.actions[self.index]

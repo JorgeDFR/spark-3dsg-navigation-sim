@@ -24,11 +24,13 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend("/opt/heracles-python")
     from neo4j import GraphDatabase
 
-    source = ROOT / "scenarios/planning/office_test.yaml"
+    source = ROOT / "scenarios/planning/relocate_swivel_chair.yaml"
     scenario = load_scenario(source)
+    expected = {"x": -3.94, "y": 34.65, "z": 1.38}
+    scenario.data["initial_state"]["objects"] = {"o158": expected}
     (tmp_path / "logs").mkdir()
     (tmp_path / "resolved_scenario.yaml").write_text(yaml.safe_dump(scenario.data))
-    object_id = spark_dsg.NodeSymbol("O", 109)
+    object_id = spark_dsg.NodeSymbol("O", 158)
     frame = scenario.world.frame
 
     rclpy.init(args=[])
@@ -62,7 +64,6 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path, monkeypatch):
             assert initial.num_nodes() == scenario.graph.num_nodes()
             assert initial.num_edges() == scenario.graph.num_edges()
             original = initial.get_node(object_id.value).attributes.position
-            expected = scenario.data["initial_state"]["objects"]["o109"]
             assert original == pytest.approx([expected[axis] for axis in ("x", "y", "z")])
 
             for filename, command in {

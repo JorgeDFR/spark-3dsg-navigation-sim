@@ -1,0 +1,14 @@
+# Approach the swivel chair (o158) from P67044 and stage it by the nearby cabinets.
+schema_version: 1
+scenario_id: relocate_swivel_chair
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: -4.0097575187683105
+    y: 36.1109733581543
+    yaw: -1.5436383292438345
+max_duration_s: 40
+pddl_goal: >-
+  (and (object-in-place o158 p68900)
+       (not (object-in-place o158 p68305)))

@@ -24,7 +24,7 @@ Use the same `ROS_DOMAIN_ID` for the executor and your ROS clients.
 | Collect terminal action results | `/hilbert/nav_executor/action_result` | `robot_executor_msgs/msg/ActionResultMsg` |
 | Observe action progress | `/action_done` | `robot_executor_msgs/msg/ActionDoneMsg` |
 | Track the robot | `/tf`, `/tf_static` | `tf2_msgs/msg/TFMessage` |
-| Display route and robot markers | `/hilbert/sim/markers` | `visualization_msgs/msg/MarkerArray` |
+| Display routes, obstacle boxes, and the robot footprint | `/hilbert/sim/markers` | `visualization_msgs/msg/MarkerArray` |
 
 Set `robot_name` to the scenario's robot and use a fresh `plan_id` for each submission. A new accepted plan preempts the previous plan. Use `hilbert/map` for path and task coordinates in the bundled scenes. [Supported actions and constraints](SCENARIO_FORMAT.md#write-a-scripted-action-sequence)
 
