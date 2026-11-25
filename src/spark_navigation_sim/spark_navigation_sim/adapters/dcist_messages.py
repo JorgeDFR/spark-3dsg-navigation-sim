@@ -1,6 +1,7 @@
 """Translate DCIST's generated ROS message classes at the transport boundary."""
 
 from math import isfinite, sqrt
+from re import fullmatch
 
 from geometry_msgs.msg import Point, PoseStamped
 from robot_executor_msgs.msg import ActionDoneMsg, ActionMsg, ActionResultMsg, ActionSequenceMsg
@@ -13,6 +14,40 @@ TASK_FIELDS = {
     ActionMsg.PICK: ("pick_frame", "object_point"),
     ActionMsg.PLACE: ("place_frame", "object_point"),
 }
+
+
+def ground_planner_manipulation(plan: ActionSequenceMsg, graph, world) -> None:
+    """Resolve the pinned planner's planar manipulation targets before execution."""
+    # The planner emits the object waypoint for both PICK and PLACE. Resolve the
+    # initial pickup from graph belief, then track any placements within the plan.
+    placements = {}
+    for item in plan.actions:
+        if item.action_type not in (ActionMsg.PICK, ActionMsg.PLACE):
+            continue
+        frame_field, _ = TASK_FIELDS[item.action_type]
+        target = item.object_point
+        if getattr(item, frame_field) not in ("", world.frame) or not all(
+            map(isfinite, (target.x, target.y, target.z))
+        ):
+            continue
+        if item.action_type == ActionMsg.PLACE:
+            if target.z == 0.0:
+                target.z = world.elevation((target.x, target.y))
+            placements[item.object_id] = target
+        elif target.z == 0.0:
+            if item.object_id in placements:
+                item.object_point = placements[item.object_id]
+                continue
+            if not fullmatch(r"o[0-9]{1,17}", item.object_id):
+                raise RuntimeError(f"OmniPlanner PICK has an invalid object ID: {item.object_id!r}")
+            from spark_dsg import DsgLayers, NodeSymbol
+
+            object_id = NodeSymbol("O", int(item.object_id[1:])).value
+            node = graph.get_layer(DsgLayers.OBJECTS).find_node(object_id)
+            if node is None:
+                raise RuntimeError(f"OmniPlanner PICK references {item.object_id}, absent from the scene graph")
+            x, y, z = map(float, node.attributes.position)
+            item.object_point = Point(x=x, y=y, z=z)
 
 
 def read_plan(msg, frame: str) -> Plan:

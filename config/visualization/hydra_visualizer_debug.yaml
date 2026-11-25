@@ -1,0 +1,67 @@
+# Hydra visualizer defaults for simulator runs. The runner supplies the graph path and frame.
+loop_period_s: 0.1
+
+plugins:
+  mesh:
+    type: MeshPlugin
+    min_mesh_separation_s: 0.0
+    coloring: {type: ''}
+
+renderer:
+  # Keep simulator objects and mesh places at their metric heights.
+  graph:
+    collapse_layers: false
+    layer_z_step: 1.0
+  layers:
+    2: # Objects
+      visualize: true
+      z_offset_scale: 0.0
+      nodes:
+        draw: true
+        scale: 0.20
+        alpha: 0.8
+        color:
+          type: LabelColorAdapter
+          colormap:
+            palette: {type: distinct150}
+            default_color: [128, 128, 128]
+            wrap_colors: true
+      edges: {draw: false}
+      text: {draw: true, adapter: {type: IdTextAdapter}, height: 0.5, scale: 0.45, color: black}
+      bounding_boxes: {draw: true, collapse: true, scale: 0.04, edge_scale: 0.03, alpha: 0.65}
+    2p*: # Acquisition agents
+      visualize: false
+    3: # Classical places
+      visualize: false
+    3p1: # Mesh places
+      visualize: true
+      z_offset_scale: 0.0
+      nodes:
+        draw: true
+        scale: 0.10
+        alpha: 0.9
+        use_sphere: true
+        color:
+          type: UniformColorAdapter
+          color: [95, 177, 235]
+      edges: {draw: false}
+      text: {draw: true, adapter: {type: IdTextAdapter}, height: 0.1, scale: 0.1, color: black}
+      boundaries: {draw: false}
+    3p2:
+      visualize: false
+    4: # Rooms
+      visualize: true
+      z_offset_scale: 4.0
+      nodes:
+        draw: true
+        scale: 0.60
+        color:
+          type: IdColorAdapter
+          colormap:
+            palette: {type: colorbrewer}
+            default_color: [128, 128, 128]
+            wrap_colors: true
+      edges: {draw: false}
+      text: {draw: true, adapter: {type: IdTextAdapter}, height: 1.25, scale: 1.0, color: black}
+    5: # Buildings
+      visualize: false

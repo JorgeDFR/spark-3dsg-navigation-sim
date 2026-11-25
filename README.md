@@ -4,7 +4,7 @@ Run scripted robot missions or plan from a PDDL goal using a saved Spark-DSG sce
 
 ## Quick start
 
-Use a Linux host with Docker Engine, the Docker Compose plugin, and GNU Make. Build from the repository root. Docker supplies Ubuntu 24.04, ROS 2 Jazzy, the planner, and RViz. The core demo runs on CPU and uses the bundled Office scene.
+Use a Linux host with Docker Engine, the Docker Compose plugin, and GNU Make. Build from the repository root. Docker supplies Ubuntu 24.04, ROS 2 Jazzy, OmniPlanner, Heracles with a Neo4j service, and RViz. The core demo runs on CPU and uses the bundled Office scene.
 
 ```bash
 mkdir -p output
@@ -32,6 +32,8 @@ Set `SCENARIO` to one of the paths below. Add `VISUALIZATION=none` to run it hea
 ```bash
 make run SCENARIO=scenarios/planning/office_corner_survey.yaml VISUALIZATION=none
 ```
+
+Planning runs import the scenario's scene graph into Heracles before sending the PDDL goal. Set `initial_state.objects` to relocate graph objects at startup. [Scenario configuration](docs/SCENARIO_FORMAT.md#set-a-planning-goal) · [ROS topic and database access](docs/INTERFACES.md#read-or-update-the-planning-graph)
 
 ## Run with Gazebo
 
@@ -70,6 +72,7 @@ A scenario can pass with `mission_completion_success: false` when it expects the
 - To customize the scene display, edit the [Hydra viewer profile](config/visualization/hydra_visualizer.yaml) or pass a container path such as `HYDRA_CONFIG=/home/spark/data/my_profile.yaml`. Restart the RViz session to apply edits.
 - For custom mounts, copy [`.env.example`](.env.example) to `.env` and set `DATA_DIR` and `OUTPUT_DIR` to existing host directories. Inputs are read-only in the container. Summary commands for a custom output mount use `RUN=/home/spark/output/runs/RUN_ID` with that same mount configured.
 - Run Make as your regular user so it can match your UID and GID inside the container. For concurrent runs, assign each run a separate `ROS_DOMAIN_ID`.
+- If Neo4j fails to start, check `docker compose logs heracles-db`. Set `HERACLES_BOLT_PORT` in `.env` if the default loopback port 17687 is in use.
 - If the image is missing, run `make build` for core or `make build PROFILE=full` for Gazebo. Scenario, world, and viewer settings can be edited between runs without rebuilding.
 
 Run `make help` for the command list. For more information, see the [installation checks](docs/VALIDATION.md), [ROS integration guide](docs/INTERFACES.md), or [upstream sources and licenses](docs/DEPENDENCIES.md).

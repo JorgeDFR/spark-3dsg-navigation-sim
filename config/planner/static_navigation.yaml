@@ -7,4 +7,4 @@ planners:
   visit_objects_pddl:
     plugin:
       type: Pddl
-      domain_name: GotoObjectDomain
+      domain_name: RegionObjectRearrangementDomain_ExplicitState

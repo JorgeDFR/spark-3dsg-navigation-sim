@@ -28,7 +28,7 @@ def test_spot_leg_inverse_kinematics_matches_urdf_chain(side):
 
 
 def test_physics_follow_requires_measured_progress_and_respects_closure():
-    world = load_world(load_yaml(ROOT / "data/worlds/task_route.yaml"))
+    world = load_world(load_yaml(ROOT / "tests/fixtures/worlds/task_route.yaml"))
     plan = Plan("walk", world.robot.name, (Action("FOLLOW", ((0.0, 0.0), (0.4, 0.0))),))
     sim = GazeboSimulation(world, ())
     sim.controller = SimpleNamespace(healthy=lambda: True, hold=lambda: None)
@@ -77,7 +77,7 @@ def test_generated_world_has_only_floor_collision(tmp_path):
 
 
 def test_physics_projects_measured_poses_onto_office_elevations():
-    world = load_world(load_yaml(ROOT / "data/worlds/task_route.yaml"))
+    world = load_world(load_yaml(ROOT / "tests/fixtures/worlds/task_route.yaml"))
     world.elevations = {"start": 1.0, "goal": 1.2}
     sim = GazeboSimulation(world, ())
     sim.controller = SimpleNamespace(
@@ -93,7 +93,7 @@ def test_physics_projects_measured_poses_onto_office_elevations():
 
 
 def test_physics_reports_a_stalled_walk():
-    world = load_world(load_yaml(ROOT / "data/worlds/task_route.yaml"))
+    world = load_world(load_yaml(ROOT / "tests/fixtures/worlds/task_route.yaml"))
     sim = GazeboSimulation(world, ())
     sim.controller = SimpleNamespace(healthy=lambda: True, hold=lambda: None)
     sim.submit(Plan("walk", world.robot.name, (Action("FOLLOW", ((0.0, 0.0), (1.0, 0.0))),)))
@@ -107,7 +107,7 @@ def test_physics_reports_a_stalled_walk():
 
 
 def test_physics_follow_accepts_a_measured_planner_start_next_to_its_waypoint():
-    world = load_world(load_yaml(ROOT / "data/worlds/task_route.yaml"))
+    world = load_world(load_yaml(ROOT / "tests/fixtures/worlds/task_route.yaml"))
     measured = (0.01, 0.03)
     plan = Plan("planned-walk", world.robot.name, (Action("FOLLOW", (measured, (0, 0), (1, 0))),))
     sim = GazeboSimulation(world, ())
@@ -123,7 +123,7 @@ def test_physics_follow_accepts_a_measured_planner_start_next_to_its_waypoint():
 
 
 def test_physics_updates_virtual_objects_after_motion_result():
-    world = load_world(load_yaml(ROOT / "data/worlds/task_route.yaml"))
+    world = load_world(load_yaml(ROOT / "tests/fixtures/worlds/task_route.yaml"))
     pick = Action("PICK", object_id="parcel", robot_point=(0.0, 0.0, 0.0), target=world.objects["parcel"])
     place = Action("PLACE", object_id="parcel", robot_point=pick.robot_point, target=(0.3, 0.4, 0.15))
     plan = Plan("arm", world.robot.name, (pick, place))

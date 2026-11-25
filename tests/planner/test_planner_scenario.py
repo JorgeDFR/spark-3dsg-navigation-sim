@@ -39,7 +39,7 @@ def test_pddl_scenario_uses_the_overridden_robot_start(tmp_path):
     scenario.write_text(yaml.safe_dump({
         "schema_version": 1,
         "scenario_id": "planner_test",
-        "world": str(ROOT / "data/worlds/office_loop.yaml"),
+        "world": str(ROOT / "tests/fixtures/worlds/office_loop.yaml"),
         "dsg": dsg.name,
         "pddl_goal": "(and (visited-place p2) (at-place p1))",
         "initial_state": {"robot_pose": {"x": 0, "y": 1, "yaw": 0}},
@@ -91,3 +91,35 @@ def test_pddl_scenario_visits_checkpoints_and_finishes(name, checkpoints, finish
     assert tuple(rows[-1]["reached"][-1]) == expected[finish]
     metrics = json.loads((directory / "metrics.json").read_text())
     assert metrics["goal_position_error_m"] <= (0.09 if simulator == "physics" else 0)
+
+
+@pytest.mark.parametrize("pickup_xyz", [None, [-5.5192413330078125, 38.42173767089844, 1.2]])
+def test_office_pddl_scenario_inspects_and_relocates(tmp_path, pickup_xyz):
+    source = ROOT / "scenarios/planning/office_test.yaml"
+    scenario = yaml.safe_load(source.read_text())
+    for key in ("dsg", "world"):
+        scenario[key] = str((source.parent / scenario[key]).resolve())
+    if pickup_xyz is not None:
+        scenario["initial_state"]["objects"] = {"o109": pickup_xyz}
+    path = tmp_path / "scenario.yaml"
+    path.write_text(yaml.safe_dump(scenario))
+    process = subprocess.run(
+        ["bash", "scripts/shell/run_scenario.sh", str(path),
+         "--visualization", "none", "--output", str(tmp_path)],
+        cwd=ROOT, capture_output=True, text=True, timeout=135,
+    )
+    assert process.returncode == 0, process.stdout + process.stderr
+    directory, = (tmp_path / "runs").iterdir()
+    rows = [json.loads(line) for line in (directory / "executed_actions.jsonl").read_text().splitlines()]
+    assert {row["action_type"] for row in rows} == {"FOLLOW", "GAZE", "PICK", "PLACE"}
+    assert all(row["status"] == "SUCCESS" for row in rows)
+    if pickup_xyz is not None:
+        plan = json.loads((directory / "compiled_plan.json").read_text())
+        pickup, = (action for action in plan["actions"] if action["kind"] == "PICK")
+        assert pickup["target"] == pytest.approx(pickup_xyz)
+    state = json.loads((directory / "task_state.json").read_text())
+    assert "o77" in state["inspected"]
+    assert state["held_object"] is None
+    world = yaml.safe_load((directory / "resolved_world.yaml").read_text())
+    destination = world["navigation"]["waypoints"]["P68897"]
+    assert state["objects"]["o109"] == [destination[axis] for axis in ("x", "y", "z")]

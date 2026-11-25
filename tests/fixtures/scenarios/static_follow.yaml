@@ -3,7 +3,7 @@ scenario_id: static_follow
 dsg: ../../../data/scenes/scene_graph.json
 initial_state:
   robot_pose: {x: 0.0, y: 0.0, yaw: 0.0}
-world: ../../../data/worlds/office_loop.yaml
+world: ../worlds/office_loop.yaml
 actions: ../actions/follow_route.yaml
 seed: 17
 max_duration_s: 12.0

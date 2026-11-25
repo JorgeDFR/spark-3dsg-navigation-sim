@@ -10,25 +10,36 @@ from ..io.graph_io import load_snapshot, summarize, validate_world_binding
 from ..io.scenario_schema import InputError, load_yaml, load_world
 
 
+class SnapshotPublisher:
+    def __init__(self, node, topic: str, frame: str):
+        from hydra_msgs.msg import DsgUpdate
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+
+        self.node = node
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.publisher = node.create_publisher(DsgUpdate, topic, qos)
+        self.message = DsgUpdate(full_update=True)
+        self.message.header.frame_id = frame
+
+    def publish(self, payload: bytes):
+        self.message.layer_contents = array("B", payload)
+        self.message.header.stamp = self.node.get_clock().now().to_msg()
+        self.message.sequence_number += 1
+        self.publisher.publish(self.message)
+
+
 def publish(graph, frame: str, topic: str) -> None:
     import rclpy
-    from hydra_msgs.msg import DsgUpdate
     from rclpy.node import Node
-    from rclpy.qos import DurabilityPolicy, QoSProfile
 
     rclpy.init(args=[])
     node = Node("graph_snapshot", namespace=f"/{frame.split('/')[0]}")
     try:
-        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        publisher = node.create_publisher(DsgUpdate, topic, qos)
-        msg = DsgUpdate(full_update=True)
-        msg.header.frame_id = frame
-        msg.layer_contents = array("B", graph.to_binary(False))
+        snapshots = SnapshotPublisher(node, topic, frame)
+        payload = graph.to_binary(False)
 
         def send():
-            msg.header.stamp = node.get_clock().now().to_msg()
-            msg.sequence_number += 1
-            publisher.publish(msg)
+            snapshots.publish(payload)
 
         node.create_timer(1.0, send)
         send()

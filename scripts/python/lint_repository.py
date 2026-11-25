@@ -9,7 +9,7 @@ for directory in ("src", "tests", "scripts/python"):
     for source in Path(directory).rglob("*.py"):
         ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
 
-for directory in ("config", "data/worlds", "scenarios", "examples"):
+for directory in ("config", "data/worlds", "scenarios", "examples", "tests/fixtures/worlds"):
     for source in Path(directory).rglob("*.yaml"):
         yaml.safe_load(source.read_text(encoding="utf-8"))
 yaml.safe_load(Path("compose.yaml").read_text())

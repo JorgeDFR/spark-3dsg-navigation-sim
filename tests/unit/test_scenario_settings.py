@@ -13,7 +13,7 @@ def scenario_file(tmp_path):
     path = tmp_path / "scenario.yaml"
     data = {
         "schema_version": 1, "scenario_id": "settings", "max_duration_s": 10,
-        "world": str(ROOT / "data/worlds/task_route.yaml"),
+        "world": str(ROOT / "tests/fixtures/worlds/task_route.yaml"),
         "actions": str(ROOT / "tests/fixtures/actions/inspect_and_move.yaml"),
         "dsg": str(ROOT / "data/scenes/scene_graph.json"),
         "initial_state": {"robot_pose": {"x": 0, "y": 0, "yaw": 0}},

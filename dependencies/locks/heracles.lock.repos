@@ -1,0 +1,5 @@
+repositories:
+  heracles:
+    type: git
+    url: https://github.com/GoldenZephyr/heracles.git
+    version: 75be71bc0500e8e7d6ab54cbbbd45bb167250fe8

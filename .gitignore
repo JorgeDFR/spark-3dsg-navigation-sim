@@ -16,8 +16,6 @@ data/scenes/examples/*
 data/worlds/*
 !data/worlds/courtyard.yaml
 !data/worlds/office.yaml
-!data/worlds/office_loop.yaml
-!data/worlds/task_route.yaml
 output/*
 !output/.gitkeep
 

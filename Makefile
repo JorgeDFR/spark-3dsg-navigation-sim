@@ -10,8 +10,8 @@ export HOST_UID ?= $(shell id -u)
 export HOST_GID ?= $(shell id -g)
 export SPARK_X11_HOSTNAME ?= $(shell hostname)
 compose_profile = $(if $(filter full,$(1)),--profile full)
-run_service = $(COMPOSE) $(2) $(call compose_profile,$(1)) run --rm -T --pull never $(1)
-RUN_CORE = $(call run_service,core)
+run_service = $(COMPOSE) $(2) $(call compose_profile,$(1)) run --rm -T --pull never $(3) $(1)
+RUN_CORE = $(call run_service,core,,--no-deps)
 DESKTOP = $(if $(filter none,$(VISUALIZATION)),,$(if $(DISPLAY),$(wildcard $(or $(XAUTHORITY),$(HOME)/.Xauthority))))
 RUN_SCENARIO = $(call run_service,$(PROFILE),$(if $(DESKTOP),-f compose.yaml -f compose.visualization.yaml))
 SCENARIO_ARGS = $(if $(VISUALIZATION),--visualization "$(VISUALIZATION)") $(if $(SIMULATOR),--simulator "$(SIMULATOR)") $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
@@ -35,6 +35,7 @@ check-compose: ## Validate headless and desktop Compose configurations
 
 build: check-profile ## Build PROFILE=core or PROFILE=full
 	@$(COMPOSE) $(call compose_profile,$(PROFILE)) build $(PROFILE)
+	@$(COMPOSE) pull --policy missing heracles-db
 
 test: core-only ## Run unit tests, live ROS contracts and mount checks
 	@$(RUN_CORE) bash scripts/shell/run_tests.sh
@@ -46,7 +47,7 @@ run: check-profile ## Open SCENARIO in RViz by default. Set VISUALIZATION=none f
 	@$(RUN_SCENARIO) bash scripts/shell/run_scenario.sh "$(SCENARIO)" $(SCENARIO_ARGS)
 
 validate: check-profile ## Validate SCENARIO and its referenced inputs
-	@$(call run_service,$(PROFILE)) \
+	@$(call run_service,$(PROFILE),,--no-deps) \
 		ros2 run spark_navigation_sim sim_files validate "$(SCENARIO)"
 
 summarize: core-only ## Read a run directory (RUN=output/runs/<id>)
@@ -72,7 +73,7 @@ graph-publish: ## Publish DSG=<container path> in FRAME using the core image
 
 test-integration: check-profile ## Run headless integration suites (TEST_SUITE=all, graph, planner or physics)
 	@test -z "$(filter-out all graph planner physics,$(TEST_SUITE))" && test "$(words $(TEST_SUITE))" = 1
-	@$(call run_service,$(INTEGRATION_PROFILE)) env TEST_DSG="$(DSG)" bash -ec 'test_dir=$$(mktemp -d -p /home/spark/output integration-tests.XXXXXX); exec python3 -m pytest -p no:cacheprovider -q --basetemp="$$test_dir/results" "$$@"' -- $(if $(filter core,$(INTEGRATION_PROFILE)),-m 'not physics') $(INTEGRATION_SUITES)
+	@$(call run_service,$(INTEGRATION_PROFILE),,$(if $(filter graph physics,$(TEST_SUITE)),--no-deps)) env TEST_DSG="$(DSG)" bash -ec 'test_dir=$$(mktemp -d -p /home/spark/output integration-tests.XXXXXX); exec python3 -m pytest -p no:cacheprovider -q --basetemp="$$test_dir/results" "$$@"' -- $(if $(filter core,$(INTEGRATION_PROFILE)),-m 'not physics') $(INTEGRATION_SUITES)
 
 generate-world: ## Export an idealized world from DSG
 	@test -n "$(DSG)" || { echo "Set DSG=/home/spark/data/<file>" >&2; exit 2; }
@@ -81,7 +82,7 @@ generate-world: ## Export an idealized world from DSG
 resave-example-graphs: ## Reserialize and replace both bundled DSG examples using the core image
 	@set -euo pipefail; \
 		result=$$(DATA_DIR="$(CURDIR)/data" OUTPUT_DIR="$(CURDIR)/output" \
-			$(COMPOSE) run --rm -T --pull never \
+			$(COMPOSE) run --rm -T --pull never --no-deps \
 			-v "$(CURDIR)/scripts/python/resave_example_graphs.py:/tmp/resave_example_graphs.py:ro" \
 			core python3 /tmp/resave_example_graphs.py | tail -n 1); \
 		[[ "$$result" == /home/spark/output/dsg_resave__* ]]; \

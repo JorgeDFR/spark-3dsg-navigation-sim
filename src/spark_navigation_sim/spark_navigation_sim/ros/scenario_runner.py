@@ -34,7 +34,7 @@ def new_simulation(scenario):
     return backend(scenario.world, scenario.events)
 
 
-def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, check_running):
+def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, check_running, graph_topic):
     received = []
     desired_id = None
     sim = robot.sim
@@ -56,7 +56,7 @@ def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, ch
     if scenario.plan is None:
         from .planner_runner import compile_plan
 
-        command = compile_plan(scenario, node, executor, recorder.directory, check_running)
+        command = compile_plan(scenario, node, executor, recorder.directory, check_running, graph_topic)
         if viewer is not None:
             command.plan_id = f"{command.plan_id}-{uuid4().hex}"
         plan = read_plan(command, sim.world.frame)
@@ -125,9 +125,16 @@ def run_attempt(scenario, robot, executor, publisher, options, viewer):
             physics_session = gazebo_session(
                 sim, node, executor, recorder.directory, check_running,
             )
-        with physics_session:
+        graph_session = nullcontext((None, check_running))
+        if scenario.goal is not None:
+            from .planner_runner import heracles_session
+
+            graph_session = heracles_session(scenario, recorder.directory, check_running)
+        with physics_session, graph_session as (graph_topic, check_mission):
             try:
-                outcome = run_mission(scenario, robot, node, executor, publisher, recorder, viewer, check_running)
+                outcome = run_mission(
+                    scenario, robot, node, executor, publisher, recorder, viewer, check_mission, graph_topic,
+                )
             finally:
                 robot.accept_commands = False
     except (Exception, KeyboardInterrupt) as error:
@@ -207,6 +214,8 @@ def main(argv=None):
         scenario = load_scenario(
             options.scenario, visualization=options.visualization, simulator=options.simulator,
         )
+        if scenario.goal is not None and not os.environ.get("HERACLES_NEO4J_URI"):
+            raise InputError("Use make run to start the Neo4j service required for PDDL scenarios")
         if scenario.settings.simulator == "physics":
             try:
                 get_package_prefix("gz_ros2_control")

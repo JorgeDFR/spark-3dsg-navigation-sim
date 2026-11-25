@@ -50,6 +50,7 @@ class RunRecorder:
             locks["graph"] = "graph.lock.repos"
         if scenario.goal is not None:
             locks["planner"] = "planner.lock.repos"
+            locks["heracles"] = "heracles.lock.repos"
         if settings.visualization == "rviz" or settings.simulator == "physics":
             locks["visualization"] = "visualization.lock.repos"
         lock_data = {name: yaml.safe_load((root / "dependencies/locks" / path).read_text())
@@ -59,6 +60,7 @@ class RunRecorder:
         (self.directory / "source_graph.sha256").write_text(checksum + "\n", encoding="utf-8")
         write_json(self.directory / "run_metadata.json", {
             "command": sys.argv, **asdict(settings), "pddl_goal": scenario.goal,
+            "graph_source": "heracles" if scenario.goal is not None else None,
             "backend": "gazebo_harmonic" if settings.simulator == "physics" else "minimalist",
             "seed": scenario.data["seed"], "ros_distro": os.getenv("ROS_DISTRO"),
         })

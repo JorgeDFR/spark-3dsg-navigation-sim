@@ -24,7 +24,7 @@ make run SCENARIO=scenarios/planning/my_office_mission.yaml VISUALIZATION=none
 | `dsg` | Path to a saved Spark-DSG JSON snapshot. |
 | `world` or `generate_world` | Choose one. Provide a world YAML path or set `generate_world: true`. |
 | `initial_state.robot_pose` | `{x, y, yaw}` in the world frame, with distances in meters and yaw in radians. Start on a traversable edge, including either endpoint. |
-| `initial_state.objects` | Optional XYZ positions keyed by object ID. These entries add or override positions from the world. |
+| `initial_state.objects` | Optional XYZ positions keyed by object ID. These entries add or override positions in the simulated world. PDDL scenarios require each listed ID in the graph’s `OBJECTS` layer. |
 | `max_duration_s` | Positive simulation time budget in seconds. Allow time for turning, navigation, and task actions. |
 | `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
@@ -48,7 +48,7 @@ The exporter prints the path to `world.yaml` under `output/worlds/dsg__*/` on th
 
 World generation uses `MESH_PLACES` waypoints and their edges for traversal, and imports `OBJECTS` positions when available. Choose connected waypoints for your mission. Crossing edges in the XY projection connect only at shared waypoints. Each waypoint needs distinct XY coordinates. Traversal is idealized from the route graph. The rendered mesh is for viewing, so review edges for clearance before treating the route as physically feasible.
 
-To author a route by hand, use `navigation.source: explicit_route_graph` and list named waypoints and undirected edges. Split edges at junctions and at any intermediate waypoints. Set `certified_clearance_radius_m` to the free clearance you can guarantee around the route centerlines and endpoints. It must cover the robot's `footprint_radius_m`. Use `<robot>/map` as the world frame. [Small authored world](../data/worlds/task_route.yaml), [Bundled Office world](../data/worlds/office.yaml)
+To author a route by hand, use `navigation.source: explicit_route_graph` and list named waypoints and undirected edges. Split edges at junctions and at any intermediate waypoints. Set `certified_clearance_radius_m` to the free clearance you can guarantee around the route centerlines and endpoints. It must cover the robot's `footprint_radius_m`. Use `<robot>/map` as the world frame. [Small authored world](../tests/fixtures/worlds/task_route.yaml), [Bundled Office world](../data/worlds/office.yaml)
 
 ## Set a planning goal
 
@@ -62,6 +62,23 @@ pddl_goal: >-
 ```
 
 Use robot `hilbert` with the bundled planner. Every waypoint in a planning world must have a distinct, quoted decimal `dsg_node` ID that refers to a `MESH_PLACES` node. Its XY position must match the graph within 2 cm. Generated worlds supply these bindings. [Complete Office planning scenario](../scenarios/planning/office_corner_survey.yaml)
+
+For a PDDL scenario, add positions under the existing `initial_state` mapping alongside `robot_pose`. For example, this moves the Office chair and translates its bounding box before Heracles publishes the first snapshot.
+
+```yaml
+objects:
+  o109: [-5.5192413330078125, 38.42173767089844, 1.2]
+```
+
+Use lowercase object IDs such as `o109` and XYZ coordinates in the world frame. OmniPlanner assigns objects to their nearest places from those coordinates. Starting another attempt imports the source graph and applies the same overrides again.
+
+With `RegionObjectRearrangementDomain_ExplicitState`, use `object-in-place` with a destination different from the object's current waypoint to require pickup and placement. Use `(not (suspicious o77))` to require a gaze action when the planner marks `o77` suspicious. Run the [Office inspection and relocation scenario](../scenarios/planning/office_test.yaml) with:
+
+```bash
+make run SCENARIO=scenarios/planning/office_test.yaml VISUALIZATION=none
+```
+
+On success, `task_state.json` records `o77` as inspected and `o109` at waypoint `P68897`. For PDDL plans, the runner resolves the planner's planar pickup target from the scene graph and the placement height from the destination in the simulator world. The executor still validates the target against the simulated object position and its 0.75 m reach.
 
 ## Write a scripted action sequence
 
@@ -90,4 +107,4 @@ expected:
   reason: blocked_path
 ```
 
-A closure takes effect even if the robot is already on the edge. It changes simulated traversal while the planner continues to use the original static snapshot. To compare the two simulators, schedule the closure before either robot reaches that leg. [Complete corridor closure scenario](../scenarios/validation/corridor_closure.yaml)
+A closure takes effect even if the robot is already on the edge. It changes simulated traversal. The graph published by Heracles reflects the database, and the compiled plan continues until it finishes or fails. To compare the two simulators, schedule the closure before either robot reaches that leg. [Complete corridor closure scenario](../scenarios/validation/corridor_closure.yaml)

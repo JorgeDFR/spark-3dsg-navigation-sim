@@ -37,4 +37,32 @@ make graph-publish FRAME=hilbert/map \
   DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
 ```
 
-The publisher sends a full `hydra_msgs/msg/DsgUpdate` snapshot on `/hilbert/sim/graph` once per second. The payload omits the mesh. Press **Ctrl+C** to stop replay. For a PDDL scenario, `make run` handles graph replay, planning, and action execution together.
+The publisher sends a full `hydra_msgs/msg/DsgUpdate` snapshot on `/hilbert/sim/graph` once per second. The payload omits the mesh. Press **Ctrl+C** to stop replay. Planning scenarios use the Heracles publisher described below.
+
+
+## Read or update the planning graph
+
+For a PDDL scenario, `make run` starts the Neo4j service. Each attempt imports the complete mesh-free Spark-DSG snapshot into Neo4j and creates Heracles `Object` records for editable positions. The publisher logs the topic when it starts and reads the database for every full `hydra_msgs/msg/DsgUpdate`. It uses `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz) and the topic `/hilbert/sim/heracles/graph_<run_id>`. Find the exact topic and run ID in `logs/heracles.log` in the attempt directory.
+
+The runner forwards a single database snapshot to `/hilbert/omniplanner_node/dsg_in` for each goal and uses that same snapshot to resolve pickup positions. The publisher continues reading Neo4j during the attempt. Edits appear in subsequent updates on the Heracles topic. Executing actions and timed route events affect only simulator state, and an active attempt runs its compiled plan to completion or failure.
+
+While an attempt is active, query its object positions from the host:
+
+```bash
+docker compose exec heracles-db bash -c 'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}"'
+```
+
+In Cypher Shell, list current graphs and edit an object by run ID and symbol. Replace `RUN_ID` with the value from the publisher log.
+
+```cypher
+MATCH (g:SimulationGraph) RETURN g.runId;
+MATCH (:SimulationGraph {runId: 'RUN_ID'})-[:HAS_OBJECT]->(o:Object {nodeSymbol: 'O109'})
+WITH o, point({x: -5.52, y: 38.42, z: 1.2}) AS target
+SET o.bbox_center = point({
+  x: o.bbox_center.x + (target.x - o.center.x),
+  y: o.bbox_center.y + (target.y - o.center.y),
+  z: o.bbox_center.z + (target.z - o.center.z)
+}), o.center = target;
+```
+
+Position edits affect published graph belief. To apply a position to both the simulator and the planner at startup, use the scenario override. `make clean` stops Neo4j and discards its temporary data. [Scenario object overrides](SCENARIO_FORMAT.md#set-a-planning-goal)

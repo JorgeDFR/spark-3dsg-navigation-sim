@@ -9,7 +9,7 @@ services:
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
       - type: bind
-        source: "${XAUTHORITY:-${HOME}/.Xauthority}"
+        source: "${XAUTHORITY:-$HOME/.Xauthority}"
         target: /run/spark-xauthority
         read_only: true
         bind:

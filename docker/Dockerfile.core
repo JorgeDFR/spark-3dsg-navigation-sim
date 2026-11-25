@@ -95,6 +95,21 @@ RUN source /opt/ros/jazzy/setup.bash \
     && CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --merge-install --parallel-workers 2 \
          --base-paths /viz-packages --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
 
+FROM vcs-tools AS heracles-source
+COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
+COPY dependencies/locks/heracles.lock.repos /tmp/heracles.lock.repos
+RUN bash /tmp/bootstrap_dependencies.sh /heracles-src /tmp/heracles.lock.repos
+
+FROM base AS heracles-client
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+COPY dependencies/heracles.requirements.txt /tmp/heracles.requirements.txt
+RUN python3 -m venv /opt/heracles-env \
+    && /opt/heracles-env/bin/pip install --no-cache-dir --no-deps --only-binary=:all: \
+         -r /tmp/heracles.requirements.txt
+COPY --from=heracles-source /heracles-src/heracles/heracles/src /opt/heracles
+COPY --from=heracles-source /heracles-src/heracles/LICENSE /opt/heracles/LICENSE
+
 # Install runtime dependencies before adding either local package or repository files.
 FROM base AS runtime-dependencies
 RUN --mount=from=visualization-builder,source=/viz-packages,target=/tmp/visualization-src,ro \
@@ -109,6 +124,8 @@ RUN --mount=from=visualization-builder,source=/viz-packages,target=/tmp/visualiz
     && rosdep install -y --ignore-src --rosdistro jazzy --skip-keys "hydra_msgs spark_dsg" \
          --from-paths /tmp/visualization-src -t exec \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=heracles-client /opt/heracles-env/lib/python3.12/site-packages /opt/heracles-python
+COPY --from=heracles-client /opt/heracles /opt/heracles
 COPY --from=messages-builder /opt/spark_msgs_ws/install /opt/spark_msgs_ws/install
 COPY --from=graph-builder /opt/spark_graph_ws/install /opt/spark_graph_ws/install
 COPY --from=graph-builder /graph-src/spark_dsg/LICENSE /usr/share/doc/spark_dsg/LICENSE
@@ -207,6 +224,8 @@ RUN bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix hydra_msgs \
 RUN bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from omniplanner_ros.omniplanner_node import OmniPlannerRos; from omniplanner_msgs.msg import PddlGoalMsg; import numpy; assert int(numpy.__version__.split(".")[0]) < 2' \
     && bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from omniplanner.core.wrappers import RobotWrapper, SymbolicContext; value = RobotWrapper("hilbert", 1); assert isinstance(SymbolicContext({}, value), SymbolicContext[RobotWrapper[int]])' \
     && fast-downward --help >/dev/null
+RUN PYTHONPATH=/opt/heracles:/opt/heracles-python:$PYTHONPATH \
+    bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from heracles.graph_interface import obj_to_dict; from heracles.query_interface import Neo4jWrapper'
 COPY --link . ${SIM_ROOT}
 
 FROM physics-dependencies AS full
