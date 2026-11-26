@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from spark_navigation_sim.domain.motion import STEP, Action, Plan, Simulation, normalize
-from spark_navigation_sim.domain.world import Event
+from spark_navigation_sim.domain.world import Obstacle, ObstacleEvent
+from spark_navigation_sim.io.diagnostics import export_diagnostics
 from spark_navigation_sim.io.results import RunRecorder
 from spark_navigation_sim.io.scenario_schema import InputError, load_events, load_scenario, load_world
 
@@ -48,9 +49,9 @@ def test_block_is_deterministic_and_stops_before_increment():
     sim, trace = execute(scenario("blocked_route"))
     repeat, repeated_trace = execute(scenario("blocked_route"))
     assert trace == repeated_trace
-    assert sim.world_events == repeat.world_events == [
-        {"tick": 45, "type": "block_edge", "edge": ("b", "c"), "old": False, "new": True}
-    ]
+    assert sim.world_events == repeat.world_events
+    change, = sim.world_events
+    assert (change["tick"], change["type"], change["blocked_edges"]) == (45, "add_obstacle", [("b", "c")])
     assert 0 < sim.point[1] < 1
     assert trace[-1] == trace[-2]
     assert sim.prevented == 1
@@ -60,9 +61,10 @@ def test_block_is_deterministic_and_stops_before_increment():
 
 def test_events_at_same_tick_follow_input_order():
     config = scenario()
-    events = (Event(45, "block_edge", ("b", "c")), Event(45, "unblock_edge", ("b", "c")))
+    events = (*scenario("blocked_route").events, ObstacleEvent(45, "remove_obstacle", "barrier"))
     sim, _ = execute(replace(config, events=events))
-    assert [(row["old"], row["new"]) for row in sim.world_events] == [(False, True), (True, False)]
+    assert sim.world_events[0]["blocked_edges"] == [("b", "c")]
+    assert sim.world_events[1]["reopened_edges"] == [("b", "c")]
     assert sim.results[0].status == "SUCCESS"
 
 
@@ -71,8 +73,11 @@ def test_expanded_obstacle_blocks_multiple_edges_and_stops_motion():
     events = load_events([{
         "tick": 1, "type": "add_obstacle", "obstacle_id": "barrier",
         "center": {"x": 0.78, "y": 0.38, "z": 0.25},
-        "size": {"x": 0.1, "y": 0.1, "z": 0.5}, "expansion_m": 0.05,
+        "size": {"x": 0.1, "y": 0.1, "z": 0.5}, "expansion_m": 0.35,
     }], config.world, config.max_ticks)
+    obstacle = events[0].obstacle
+    assert config.world.obstacle_edges(replace(obstacle, expansion_m=0.05)) == set()
+    assert config.world.obstacle_edges(replace(obstacle, expansion_m=0)) == set()
     sim, _ = execute(replace(config, events=events))
     assert sim.results[0].detail == "blocked_path"
     assert sim.distance == 0
@@ -83,23 +88,22 @@ def test_expanded_obstacle_blocks_multiple_edges_and_stops_motion():
     assert not config.world.obstacles and not config.world.blocked
 
 
-def test_removing_obstacles_respects_overlapping_boxes_and_explicit_closures():
+def test_removing_obstacles_respects_overlapping_boxes():
     config = scenario()
     box = {"type": "add_obstacle", "center": {"x": 0.5, "y": 0.5, "z": 0.25},
            "size": {"x": 0.45, "y": 0.45, "z": 0.5}}
     events = load_events([
         {"tick": 1, **box, "obstacle_id": "first"},
         {"tick": 1, **box, "obstacle_id": "second"},
-        {"tick": 1, "type": "block_edge", "edge": ["a", "b"]},
         {"tick": 1, "type": "remove_obstacle", "obstacle_id": "first"},
         {"tick": 1, "type": "remove_obstacle", "obstacle_id": "second"},
     ], config.world, config.max_ticks)
     sim, _ = execute(replace(config, events=events))
     assert not sim.world.obstacles
-    assert sim.world_events[3]["reopened_edges"] == []
-    assert sim.world_events[4]["reopened_edges"] == [("a", "d"), ("b", "c"), ("c", "d")]
-    assert sim.world.blocked == {("a", "b")}
-    assert sim.edge_blocked_at == {("a", "b"): 1}
+    assert sim.world_events[2]["reopened_edges"] == []
+    assert sim.world_events[3]["reopened_edges"] == [("a", "b"), ("a", "d"), ("b", "c"), ("c", "d")]
+    assert not sim.world.blocked
+    assert not sim.edge_blocked_at
 
 
 def test_obstacle_intersection_uses_waypoint_elevation():
@@ -114,11 +118,20 @@ def test_obstacle_intersection_uses_waypoint_elevation():
     assert world.apply(events[0])["blocked_edges"] == [("a", "b")]
 
 
+def test_obstacle_floor_tolerance_blocks_edges_only_within_five_centimeters():
+    world = scenario().world
+    box = Obstacle((0.5, 0.0, 0.54), (0.1, 0.1, 1.0))
+    assert world.obstacle_edges(box) == {("a", "b")}
+    assert world.obstacle_edges(replace(box, center=(0.5, 0.0, 0.56))) == set()
+
+
 @pytest.mark.parametrize(("edit", "message"), [
     (lambda box: box["size"].update(x=0), "size must be positive"),
     (lambda box: box.update(expansion_m=-1), "must be non-negative"),
     (lambda box: box["center"].update(z=float("inf")), "finite number"),
     (lambda box: box.update(type="remove_obstacle"), "unexpected fields"),
+    (lambda box: box.update(type="block_edge"), "unsupported world event"),
+    (lambda box: box.update(type="unblock_edge"), "unsupported world event"),
 ])
 def test_rejects_invalid_obstacle_events(edit, message):
     config = scenario()
@@ -131,9 +144,10 @@ def test_rejects_invalid_obstacle_events(edit, message):
 
 def test_new_attempt_restores_state_from_the_same_scenario():
     config = scenario("inspect_and_move")
-    edge = config.world.edges[0]
     sim, _ = execute(config)
-    sim.world.apply(Event(1, "block_edge", edge))
+    box = Obstacle((0.5, 0.0, 0.25), (0.1, 0.1, 0.5))
+    sim.world.apply(ObstacleEvent(1, "add_obstacle", "barrier", box))
+    assert sim.world.blocked
     retry = Simulation(config.world, config.events)
     assert (retry.tick, retry.point, retry.yaw) == (0, config.world.robot.initial, config.world.robot.yaw)
     assert retry.objects == config.world.objects
@@ -215,10 +229,12 @@ def test_bad_world_reports_reason(edit, error):
         load_world(data)
 
 
-def test_recorded_expected_failure_remains_a_failed_mission(tmp_path):
+def test_recorded_expected_failure_remains_a_failed_mission(tmp_path, monkeypatch):
     config = scenario("blocked_route")
     sim = Simulation(config.world, config.events)
-    recorder = RunRecorder(tmp_path, ROOT, config)
+    output = tmp_path / "output"
+    scratch = tmp_path / "scratch"
+    recorder = RunRecorder(output, ROOT, config, scratch=scratch)
     recorder.pose(sim)
     sim.submit(config.plan)
     for _ in range(config.max_ticks):
@@ -236,11 +252,45 @@ def test_recorded_expected_failure_remains_a_failed_mission(tmp_path):
     saved = json.loads((recorder.directory / "result.json").read_text())
     metrics = json.loads((recorder.directory / "metrics.json").read_text())
     assert saved == outcome
+    metadata = json.loads((recorder.directory / "run_metadata.json").read_text())
+    assert metadata["source_graph"] == {"path": str(config.graph_path), "sha256": config.graph_checksum}
+    assert "core" in metadata["upstream_versions"]
+    assert not (recorder.directory / "logs").exists()
+    assert not (recorder.directory / "plan_events.jsonl").exists()
+    assert (recorder.directory / "world_events.jsonl").is_file()
+    monkeypatch.setenv("SPARK_DIAGNOSTICS", "0")
+    export_diagnostics(scratch, output, "runs", recorder.directory.name)
+    assert not (output / "diagnostics").exists()
+    (scratch / "cache").mkdir()
+    monkeypatch.setenv("SPARK_DIAGNOSTICS", "1")
+    export_diagnostics(scratch, output, "runs", recorder.directory.name)
+    bundle = output / "diagnostics" / "runs" / recorder.directory.name
+    assert (bundle / "plan_events.jsonl").is_file()
+    assert not (bundle / "cache").exists()
     assert metrics["mission_completion_success"] is False
     assert metrics["action_result_counts"] == {"SUCCESS": 0, "FAILED": 1, "PREEMPTED": 0}
     assert metrics["disturbance_to_stop_s"] == 0
     with (recorder.directory / "robot_poses.csv").open() as stream:
         assert len(list(csv.DictReader(stream))) == sim.tick + 1
+
+
+def test_recorder_keeps_only_one_compiled_plan_representation(tmp_path):
+    config = scenario()
+    recorder = RunRecorder(tmp_path, ROOT, config)
+    recorder.trace.close()
+    single = recorder.directory / "compiled_plan.json"
+    history = recorder.directory / "compiled_plans.jsonl"
+
+    recorder.resolved_plan(config.plan)
+    assert json.loads(single.read_text())["plan_id"] == config.plan.plan_id
+    assert not history.exists()
+
+    replacement = replace(config.plan, plan_id="replacement")
+    recorder.resolved_plan(replacement)
+    assert not single.exists()
+    assert [json.loads(row)["plan_id"] for row in history.read_text().splitlines()] == [
+        config.plan.plan_id, replacement.plan_id,
+    ]
 
 
 def test_inspect_pick_follow_and_place_updates_only_simulated_state(tmp_path):

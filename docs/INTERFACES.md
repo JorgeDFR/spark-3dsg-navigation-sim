@@ -6,7 +6,7 @@ After building the core image, generate a report for your installation.
 make interfaces
 ```
 
-Read the discovered topics, executor node info, and installed message definitions under `output/interfaces.*/`. The table below lists the executor topics for the bundled `hilbert` scenarios. Use the report to confirm the live endpoints for your build.
+Read the discovered topics, executor node info, and installed message definitions under `output/interfaces.*/`. The table below lists the executor topics for the bundled `hilbert` scenarios. Use the report to confirm the live endpoints for your build. Run `make interfaces DIAGNOSTICS=1` to save the executor and planner logs under `output/diagnostics/interfaces/`.
 
 ## Send commands to the simulator
 
@@ -42,7 +42,7 @@ The publisher sends a full `hydra_msgs/msg/DsgUpdate` snapshot on `/hilbert/sim/
 
 ## Read or update the planning graph
 
-For a PDDL scenario, `make run` starts the Neo4j service. Each attempt imports the complete mesh-free Spark-DSG snapshot into Neo4j and creates Heracles `Object` records for editable positions. The publisher logs the topic when it starts and reads the database for every full `hydra_msgs/msg/DsgUpdate`. It uses `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz) and the topic `/hilbert/sim/heracles/graph_<run_id>`. Find the exact topic and run ID in `logs/heracles.log` in the attempt directory.
+For a PDDL scenario, `make run` starts the Neo4j service. Each attempt imports the complete mesh-free Spark-DSG snapshot into Neo4j and creates Heracles `Object` records for editable positions. The publisher logs the topic when it starts and reads the database for every full `hydra_msgs/msg/DsgUpdate`. It uses `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz) and the topic `/hilbert/sim/heracles/graph_<run_id>`. Find the exact topic in the terminal or look up `heracles_topic` and `heracles_run_id` in the attempt’s `run_metadata.json`.
 
 By default the runner forwards a single database snapshot to
 `/hilbert/omniplanner_node/dsg_in` and executes one compiled plan. Set
@@ -65,7 +65,7 @@ While an attempt is active, query its object positions from the host:
 docker compose exec heracles-db bash -c 'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}"'
 ```
 
-In Cypher Shell, list current graphs and edit an object by run ID and symbol. Replace `RUN_ID` with the value from the publisher log.
+In Cypher Shell, list current graphs and edit an object by run ID and symbol. Replace `RUN_ID` with the value from `run_metadata.json`.
 
 ```cypher
 MATCH (g:SimulationGraph) RETURN g.runId;

@@ -12,6 +12,14 @@ make test
 - `make smoke` runs the three scripted Office missions headlessly. The checkpoints and relocation missions expect success. The closure mission expects a `blocked_path` failure.
 - `make test` checks the simulator, Docker mounts, and live ROS executor behavior. The corridor test assertions still expect seven actions. The bundled route now contains six.
 
+## Check the RViz Scenario Editor
+
+```bash
+make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
+```
+
+After the scene appears, select the barrier in **Events**, check that the box appears, and drag its center using **Interact**. Apply the event, give the draft a new name, and save a copy. Open that copy and check that the edited box appears at its new location and the existing goal is preserved. [Scenario Editor controls and file locations](SCENARIO_FORMAT.md#create-and-edit-scenarios-in-rviz)
+
 ## Check planning, replay, and physics
 
 ```bash
@@ -28,6 +36,14 @@ Set `TEST_SUITE=graph`, `planner`, or `physics` to run one suite. The physics su
 make test-integration TEST_SUITE=graph DSG=/home/spark/data/scenes/my_scene.json
 ```
 
-Run `make test-integration TEST_SUITE=planner` to exercise the Office planning demos and verify that scenario object overrides reach OmniPlanner. The suite checks that the nearby waypoint route covers more than five edges, the patrol skips excluded waypoints, and the supply box reaches its drop-off. It also checks that the chair detour avoids every edge closed by the barrier and resumes with the chair still held. The tests cover an unsolvable closure and capture `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` under `output/integration-tests.*/results/` when checking Heracles graph updates.
+Run `make test-integration TEST_SUITE=planner` to exercise the Office planning demos and verify that scenario object overrides reach OmniPlanner. The suite checks that the nearby waypoint route covers more than five edges, the patrol skips excluded waypoints, and the supply box reaches its drop-off. It also checks that the chair detour avoids every edge closed by the barrier and resumes with the chair still held. The tests cover an unsolvable closure and capture `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` when checking Heracles graph updates.
+
+Test workspaces live in container scratch. To keep the files for inspection, add `DIAGNOSTICS=1` to `make test` or `make test-integration`. For example:
+
+```bash
+make test-integration TEST_SUITE=planner DIAGNOSTICS=1
+```
+
+The terminal prints the export path under `output/diagnostics/tests/`. Look in its `results/` subdirectory for the per-test files.
 
 Run `make interfaces` to capture the installed ROS message definitions and live executor and planner topics. [ROS integration](INTERFACES.md)

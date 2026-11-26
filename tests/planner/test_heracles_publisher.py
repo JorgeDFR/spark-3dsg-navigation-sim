@@ -36,7 +36,7 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path, monkeypatch):
     rclpy.init(args=[])
     node = Node("inspect_heracles_snapshot")
     try:
-        with heracles_session(scenario, tmp_path, lambda: None) as (topic, check):
+        with heracles_session(scenario, tmp_path, lambda: None, logs=tmp_path / "logs") as (topic, check):
             messages = deque(maxlen=1)
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
             def on_snapshot(message):

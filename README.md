@@ -38,6 +38,19 @@ make run SCENARIO=scenarios/planning/deliver_supply_box.yaml VISUALIZATION=none
 
 Planning runs import the scenario's scene graph into Heracles before sending the PDDL goal. Set `initial_state.objects` to relocate graph objects at startup. [Scenario configuration](docs/SCENARIO_FORMAT.md#set-a-planning-goal) · [ROS topic and database access](docs/INTERFACES.md#read-or-update-the-planning-graph)
 
+## Create and edit scenarios in RViz
+
+Rebuild the core image to install the Scenario Editor, then start from a saved scene or open an existing scenario.
+
+```bash
+make build
+make edit-scenario DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+# Or edit an existing mission
+make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
+```
+
+Set the start pose, compose a goal, and preview timed obstacles in the **Scenario Editor** panel. Name the mission and choose **Save Copy** to write it under `output/scenarios/`. [Scenario Editor workflow](docs/SCENARIO_FORMAT.md#create-and-edit-scenarios-in-rviz)
+
 ## Run with Gazebo
 
 Use the `full` image and select the `physics` simulator. The default `minimalist` simulator uses the world's route graph to move the robot. Gazebo adds an articulated Spot on a flat floor, with walking and arm motion. Pick and place update virtual objects. RViz shows the robot in the scene graph, while Gazebo runs headlessly.
@@ -63,15 +76,22 @@ make summarize RUN=output/runs/RUN_ID
 | `metrics.json` | Distance traveled, simulated and wall-clock time, and action totals |
 | `planning_timings.jsonl` | One record per PDDL plan request, including replacements |
 | `executed_actions.jsonl` and `robot_poses.csv` | Per-action results and the robot's trajectory |
-| `world_events.jsonl` | Obstacle boxes, route closures, and reopenings |
-| `compiled_plan.json`, `compiled_plans.jsonl`, and `logs/omniplanner.log` | The latest action sequence, plan history when replanning is enabled, and the planner log |
+| `world_events.jsonl` | Obstacle boxes, route closures, and reopenings when events occur |
+| `compiled_plan.json` or `compiled_plans.jsonl` | The compiled PDDL action sequence or the history if a replacement plan was compiled |
 | `task_state.json` | Object locations, the held object, and inspected objects for plans with task actions |
-| `resolved_*.yaml` and `source_graph.sha256` | Inputs used for the attempt and the scene graph checksum |
+| `resolved_*.yaml` and `run_metadata.json` | Effective inputs and settings, scene graph path and checksum, and upstream revisions |
+| `gazebo/feedback.json` | Odometry and joint feedback for physics runs |
 
 The terminal shows total plan time from sending the goal or repair request to
 receiving the response. PDDL solver time is the wall time spent running the
 Fast Downward workers together. The JSONL file records both in seconds and uses
 `null` if the solver did not report a duration.
+
+Use `make run DIAGNOSTICS=1` to retain ROS subprocess logs, plan submission
+events, and generated Gazebo or RViz configuration under `output/diagnostics/`.
+The runner prints the export path. By default, those files and runtime caches
+live in container scratch. On a run error, look for the terminal reason and
+recent component log lines.
 
 A scenario can pass with `mission_completion_success: false` when it expects the mission to stop. In the corridor closure demo, `scenario_outcome: PASS` means the robot reported the expected `blocked_path`.
 

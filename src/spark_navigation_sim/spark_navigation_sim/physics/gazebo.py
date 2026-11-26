@@ -157,12 +157,13 @@ class GazeboController:
 
 
 @contextmanager
-def gazebo_session(sim, driver, executor, directory, check_running):
-    directory = (directory / "gazebo").resolve()
+def gazebo_session(sim, driver, executor, output, scratch, check_running):
+    directory = scratch / "gazebo"
     directory.mkdir()
     processes = []
-    env = {**os.environ, "GZ_PARTITION": directory.parent.name, "GZ_HOMEDIR": str(directory),
-           "XDG_CONFIG_HOME": str(directory), "XDG_CACHE_HOME": str(directory / "cache")}
+    env = {**os.environ, "GZ_PARTITION": output.name, "GZ_HOMEDIR": str(directory),
+           "XDG_CONFIG_HOME": str(directory), "XDG_CACHE_HOME": str(directory / "cache"),
+           "ROS_LOG_DIR": str(scratch / "logs")}
     namespace = driver.get_namespace()
     robot = sim.world.robot
     share = Path(get_package_share_directory("spot_description"))
@@ -182,13 +183,14 @@ def gazebo_session(sim, driver, executor, directory, check_running):
             check_running()
             executor.spin_once(timeout_sec=0.05)
         if proc.poll() != 0:
-            raise RuntimeError(f"Gazebo {name} failed or timed out. See {directory / (name + '.log')}")
+            raise RuntimeError(f"Gazebo {name} failed or timed out")
 
     try:
-        xacro = subprocess.run(
-            ["ros2", "run", "xacro", "xacro", str(share / "urdf/spot.urdf.xacro"), "arm:=true"],
-            check=True, capture_output=True, text=True, timeout=20,
-        )
+        with (directory / "xacro.log").open("w") as log:
+            xacro = subprocess.run(
+                ["ros2", "run", "xacro", "xacro", str(share / "urdf/spot.urdf.xacro"), "arm:=true"],
+                check=True, stdout=subprocess.PIPE, stderr=log, text=True, timeout=20, env=env, cwd=directory,
+            )
         root = ET.fromstring(xacro.stdout)
         model_path, joints, limits = write_robot(root, share, directory, namespace)
         world = directory / "world.sdf"
@@ -237,7 +239,7 @@ def gazebo_session(sim, driver, executor, directory, check_running):
             else:
                 standing_since = None
             if any(proc.poll() is not None for proc in services) or time.monotonic() >= deadline:
-                raise RuntimeError(f"Gazebo never reported standing Spot and joint feedback. See {directory}")
+                raise RuntimeError("Gazebo never reported standing Spot and joint feedback")
             executor.spin_once(timeout_sec=0.05)
         (directory / "topic-list.txt").write_text("".join(
             f"{topic} [{', '.join(types)}]\n" for topic, types in sorted(driver.get_topic_names_and_types())
@@ -251,7 +253,9 @@ def gazebo_session(sim, driver, executor, directory, check_running):
                 controller = sim.controller
                 sim.final_body_transform = sim.body_transform
                 sim.final_joint_positions = dict(controller.positions)
-                (directory / "feedback.json").write_text(json.dumps({
+                feedback = output / "gazebo" / "feedback.json"
+                feedback.parent.mkdir()
+                feedback.write_text(json.dumps({
                     "odom_samples": controller.odom_samples, "odom_frame": controller.odom_frame,
                     "map_frame": sim.world.frame,
                     "joint_ranges_rad": controller.joint_ranges,
@@ -260,4 +264,3 @@ def gazebo_session(sim, driver, executor, directory, check_running):
             sim.controller = None
             for proc in reversed(processes):
                 stop(proc)
-            descriptions.unlink(missing_ok=True)

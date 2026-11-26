@@ -1,6 +1,5 @@
 """Forward Omniplanner replacements while one simulated mission stays live."""
 
-from dataclasses import asdict
 from math import dist
 
 from omniplanner_msgs.msg import RegionPlanStatus, RegionReplanRequest
@@ -9,7 +8,6 @@ from spark_dsg import NodeSymbol
 
 from ..adapters.dcist_messages import read_plan
 from ..domain.motion import STEP
-from ..io.results import write_jsonl
 from .executor_node import RESULT_QOS
 from .planner_runner import planner_session, validate_plan
 
@@ -38,7 +36,6 @@ def outcome(scenario, success, reason):
 def run_repair_mission(scenario, robot, node, publisher, recorder, check_running, graph_topic, executor):
     sim = robot.sim
     received = {}
-    history = []
     recorder.start_position_error = dist(sim.world.robot.initial, sim.point)
 
     def receive(result):
@@ -69,8 +66,6 @@ def run_repair_mission(scenario, robot, node, publisher, recorder, check_running
             validate_plan(command, sim.world.robot.name)
             plan = read_plan(command, sim.world.frame)
             recorder.resolved_plan(plan)
-            history.append(asdict(plan))
-            write_jsonl(recorder.directory / "compiled_plans.jsonl", history)
             robot.expected_plan_id = plan.plan_id
             robot.accept_commands = True
             publisher.publish(command)

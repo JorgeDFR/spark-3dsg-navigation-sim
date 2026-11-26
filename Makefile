@@ -15,10 +15,11 @@ RUN_CORE = $(call run_service,core,,--no-deps)
 DESKTOP = $(if $(filter none,$(VISUALIZATION)),,$(if $(DISPLAY),$(wildcard $(or $(XAUTHORITY),$(HOME)/.Xauthority))))
 RUN_SCENARIO = $(call run_service,$(PROFILE),$(if $(DESKTOP),-f compose.yaml -f compose.visualization.yaml))
 SCENARIO_ARGS = $(if $(VISUALIZATION),--visualization "$(VISUALIZATION)") $(if $(SIMULATOR),--simulator "$(SIMULATOR)") $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
+EDITOR_SCENARIO = $(if $(filter command line environment,$(origin SCENARIO)),$(SCENARIO))
 INTEGRATION_PROFILE = $(if $(filter physics,$(TEST_SUITE)),full,$(PROFILE))
 INTEGRATION_SUITES = $(if $(filter all,$(TEST_SUITE)),tests/graph tests/planner $(if $(filter full,$(INTEGRATION_PROFILE)),tests/physics),tests/$(TEST_SUITE))
 
-.PHONY: help check-compose build test smoke run validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-example-graphs lock-dependencies clean core-only check-profile
+.PHONY: help check-compose build test smoke run edit-scenario validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-example-graphs lock-dependencies clean core-only check-profile
 
 help: ## Show available commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -45,6 +46,14 @@ smoke: core-only ## Run the shared scripted validation missions on the minimalis
 
 run: check-profile ## Open SCENARIO in RViz by default. Set VISUALIZATION=none for headless runs
 	@$(RUN_SCENARIO) bash scripts/shell/run_scenario.sh "$(SCENARIO)" $(SCENARIO_ARGS)
+
+edit-scenario: core-only ## Open the RViz scenario editor with DSG=<container path> or SCENARIO=<path>
+	@test -n "$(DSG)$(EDITOR_SCENARIO)" && ! { test -n "$(DSG)" && test -n "$(EDITOR_SCENARIO)"; } || { echo "Set either DSG=<container path> or SCENARIO=<path>." >&2; exit 2; }
+	@test -n "$(DISPLAY)" -a -f "$(or $(XAUTHORITY),$(HOME)/.Xauthority)" || { echo "The Scenario Editor requires DISPLAY and an Xauthority file. See the README RViz setup." >&2; exit 2; }
+	@$(call run_service,core,-f compose.yaml -f compose.visualization.yaml,$(if $(filter 1,$(EDITOR_CHECK)),,--no-deps)) \
+		python3 -m spark_navigation_sim.ros.scenario_editor \
+		$(if $(DSG),--dsg "$(DSG)") $(if $(EDITOR_SCENARIO),--scenario "$(patsubst output/%,/home/spark/output/%,$(EDITOR_SCENARIO))") \
+		$(if $(filter 1,$(EDITOR_CHECK)),--planner-check)
 
 validate: check-profile ## Validate SCENARIO and its referenced inputs
 	@$(call run_service,$(PROFILE),,--no-deps) \
@@ -73,7 +82,7 @@ graph-publish: ## Publish DSG=<container path> in FRAME using the core image
 
 test-integration: check-profile ## Run headless integration suites (TEST_SUITE=all, graph, planner or physics)
 	@test -z "$(filter-out all graph planner physics,$(TEST_SUITE))" && test "$(words $(TEST_SUITE))" = 1
-	@$(call run_service,$(INTEGRATION_PROFILE),,$(if $(filter graph physics,$(TEST_SUITE)),--no-deps)) env TEST_DSG="$(DSG)" bash -ec 'test_dir=$$(mktemp -d -p /home/spark/output integration-tests.XXXXXX); exec python3 -m pytest -p no:cacheprovider -q --basetemp="$$test_dir/results" "$$@"' -- $(if $(filter core,$(INTEGRATION_PROFILE)),-m 'not physics') $(INTEGRATION_SUITES)
+	@$(call run_service,$(INTEGRATION_PROFILE),,$(if $(filter graph physics,$(TEST_SUITE)),--no-deps)) env TEST_DSG="$(DSG)" bash scripts/shell/run_pytest.sh integration-tests $(if $(filter core,$(INTEGRATION_PROFILE)),-m 'not physics') $(INTEGRATION_SUITES)
 
 generate-world: ## Export an idealized world from DSG
 	@test -n "$(DSG)" || { echo "Set DSG=/home/spark/data/<file>" >&2; exit 2; }

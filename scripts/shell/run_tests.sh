@@ -20,5 +20,4 @@ owner=$(stat -c '%u:%g' "$probe")
 rm "$probe"
 trap - EXIT
 ros2 launch spark_navigation_sim executor_only.launch.py --show-args
-test_dir=$(mktemp -d -p /home/spark/output core-tests.XXXXXX)
-exec python3 -m pytest --basetemp="$test_dir/results" -p no:cacheprovider -q tests/unit tests/contracts tests/integration
+exec bash scripts/shell/run_pytest.sh core-tests tests/unit tests/contracts tests/integration

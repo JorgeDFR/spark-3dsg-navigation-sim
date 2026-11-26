@@ -1,6 +1,6 @@
 # Create a scenario
 
-Start from a bundled mission and keep the copy in the same directory so its relative paths continue to work.
+Use the RViz Scenario Editor to create or edit a scenario visually. To work directly in YAML, start from a bundled mission and keep the copy in the same directory so its relative paths continue to work.
 
 ```bash
 cp scenarios/planning/reach_nearby_waypoint.yaml scenarios/planning/my_office_mission.yaml
@@ -14,6 +14,33 @@ make run SCENARIO=scenarios/planning/my_office_mission.yaml VISUALIZATION=none
 ```
 
 `make validate` checks the input files and, for planning, the waypoint bindings. Run the mission to check that the planner can solve the goal and that the actions can execute.
+
+## Create and edit scenarios in RViz
+
+Start from a 3DSG under the data mount, or open an existing mission. Run from an X11 or XWayland session. [Install and configure RViz](../README.md#quick-start)
+
+```bash
+make edit-scenario DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
+```
+
+1. In **Start**, click **2D Pose Estimate** in the RViz toolbar, then click and drag on the scene to set position and heading. The editor snaps the position to a traversable waypoint. To select a waypoint using its elevation, choose **Pick Start Waypoint**, then **Publish Point** in the toolbar and click the scene. Enter yaw separately. For an exact pose on an edge, enter XY and yaw and choose **Apply Pose**. The panel flags potential overlap with known axis-aligned object boxes.
+2. In **Goals**, choose a predicate and search for targets by graph ID. To pick a target in the scene, choose **Pick in View**, then **Publish Point** in the toolbar and click the target. For manipulation, choose **Move object to place** and supply both IDs. Add a clause, then check the PDDL preview. Choose at most one positive robot finish condition. Visits can occur in any order. **Negate** on a visit excludes its waypoints, while negating an object placement requires that the object be absent from that place at the end. **Inspect flagged object** adds a requirement to clear the selected object's suspicion flag.
+3. In **Events**, select an existing event or choose **New Event**. For a box, choose **Pick Center in View** and use **Publish Point** to pick a floor location. Enter the box size, clearance, and time. The box and affected edges update as you edit the values. Use the toolbar's **Interact** tool to drag the center. **Apply Event** keeps the edits in the draft. To reopen the area later, add a **Remove obstacle** event with the same ID. New obstacles receive an unused ID automatically. Selecting an event shows the affected edges at that event's time.
+4. Enter a scenario name and choose **Save Copy**. The editor writes YAML under `output/scenarios/` and resolves the original graph, world, and action-file paths so they still work after saving. **Save Changes** replaces an opened file in that output directory when its name matches the scenario ID. The YAML is reserialized, so comments and formatting may change.
+5. **Open Scenario** loads another YAML in the same RViz session. **Reset Draft** restores the last loaded or saved values. **New Draft** starts an empty PDDL goal and event list from the current graph. Scripted scenarios retain their action-file references. Complex PDDL expressions outside the clause editor are preserved as written.
+
+For a solve-only check of the current PDDL draft, start the editor with `EDITOR_CHECK=1` and choose **Check with Planner**. A successful solve checks the initial planning problem. Run the saved mission to exercise timed obstacles and replanning.
+
+Add `DIAGNOSTICS=1` to `make edit-scenario` to retain editor and planner-check diagnostics under `output/diagnostics/scenario-editor/` when you exit.
+
+```bash
+make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml EDITOR_CHECK=1
+make validate SCENARIO=/home/spark/output/scenarios/my_mission.yaml
+make run SCENARIO=/home/spark/output/scenarios/my_mission.yaml VISUALIZATION=none
+```
+
+Added goals stay marked in lavender across tabs with compact labels such as `visited-place(p123)`. The Goals tab shows the PDDL syntax. Scheduled obstacle boxes stay visible in muted orange, and the blocked edges reflect the current event preview time. The bright box and its **Move obstacle center** handle appear only while editing that box in **Events**.
 
 ## Scenario fields
 
@@ -29,7 +56,7 @@ make run SCENARIO=scenarios/planning/my_office_mission.yaml VISUALIZATION=none
 | `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
 | `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
-| `events` | Optional timed obstacles, edge closures, and reopenings. |
+| `events` | Optional timed obstacle placements and removals. |
 | `replanning` | Optional Boolean for PDDL scenarios. Set to `true` to repair an interrupted plan. |
 | `expected` | Optional expected `terminal_status` (`SUCCESS` or `FAILED`) and `reason`. By default, all actions must succeed. |
 | `seed` | Optional nonnegative integer recorded with the run. Defaults to `0`. |
@@ -115,7 +142,7 @@ make run SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
 
 RViz shows the obstacle's orange bounding box and the blocked traversability edges in red. The replacement plan takes the north aisle with the chair already in the gripper. Run [relocate_swivel_chair.yaml](../scenarios/planning/relocate_swivel_chair.yaml) to compare the same start and goal with the aisle open.
 
-Use `add_obstacle` with an `obstacle_id`, an XYZ `center`, and a positive XYZ `size`. The size gives the full dimensions in meters along the map axes. Each traversal edge closes if its 3D segment touches the box after horizontal expansion by the robot's `footprint_radius_m` plus `expansion_m` on each side. The extra margin defaults to zero and must be nonnegative. Align the box's vertical extent with the route elevation. Waypoints without `z` use zero.
+Use `add_obstacle` with an `obstacle_id`, an XYZ `center`, and a positive XYZ `size`. The size gives the full dimensions in meters along the map axes. Each traversal edge closes if its 3D segment touches the box after horizontal expansion by `expansion_m` on each side. This is the total clearance in meters. Omit it to use the robot's `footprint_radius_m`, or set it to zero to use the exact box dimensions. Route intersection checks allow 0.05 m of vertical clearance above and below the box to account for floor height variation. Waypoints without `z` use zero.
 
 ```yaml
 events:
@@ -124,14 +151,14 @@ events:
     obstacle_id: aisle_barrier
     center: {x: -5.1, y: 34.7, z: 1.55}
     size: {x: 0.35, y: 2.3, z: 1.3}
-    expansion_m: 0.1
+    expansion_m: 0.4
   - tick: 150
     type: remove_obstacle
     obstacle_id: aisle_barrier
 ```
 
-Use each ID for one active obstacle at a time. Removing an obstacle reopens only the edges clear of other obstacles and explicit closures. For exact control in a scripted test, use `block_edge` or `unblock_edge` with `edge: [P72327, P72325]` or the endpoints of another existing edge. [Scripted corridor closure](../scenarios/validation/corridor_closure.yaml)
+Use each ID for one active obstacle at a time. Removing an obstacle reopens only the edges clear of the other active obstacles. [Scripted corridor closure](../scenarios/validation/corridor_closure.yaml)
 
 Specify positive ticks in ascending order within the time budget. Each tick represents 0.1 seconds of simulated time. Events on the same tick apply in file order before motion.
 
-Both simulator backends enforce these closures at the route level. Heracles continues to publish the semantic graph independently. With `replanning: true`, a traversal that attempts to use a blocked edge reports `blocked_path` and triggers a replacement solve using the current blocked edge list. Schedule the closure before the robot enters the affected edge. If it is already on a blocked edge when the plan fails, the scenario ends with `blocked_while_on_edge`. Check `world_events.jsonl` for the box and affected, newly blocked, and reopened edges, and `compiled_plans.jsonl` for the replacement route.
+Both simulator backends enforce these closures at the route level. Heracles continues to publish the semantic graph independently. With `replanning: true`, a traversal that attempts to use a blocked edge reports `blocked_path` and triggers a replacement solve using the current blocked edge list. Schedule the closure before the robot enters the affected edge. If it is already on a blocked edge when the plan fails, the scenario ends with `blocked_while_on_edge`. Check `world_events.jsonl` for the box and affected, newly blocked, and reopened edges, and `compiled_plans.jsonl` for the replacement route if one was compiled.

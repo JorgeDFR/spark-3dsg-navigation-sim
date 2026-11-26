@@ -74,6 +74,26 @@ def test_pddl_scenario_uses_the_overridden_robot_start(tmp_path):
     assert 0 < timing["pddl_solver_s"] <= timing["total_plan_s"]
 
 
+def test_scenario_draft_can_reopen_and_edit_a_pddl_scenario(tmp_path):
+    from spark_navigation_sim.io.scenario_draft import ScenarioDraft
+    from spark_navigation_sim.io.scenario_schema import load_scenario
+
+    source = ROOT / "scenarios/planning/detour_with_swivel_chair.yaml"
+    draft = ScenarioDraft(scenario=source)
+    original_goal = draft.clauses
+    original_events = draft.data["events"]
+    draft.data["scenario_id"] = "edited_detour"
+    draft.set_clauses([*original_goal, "(not (visited-place p195675))"])
+    target = draft.export(tmp_path)
+    loaded = load_scenario(target)
+    reopened = ScenarioDraft(scenario=target)
+    assert reopened.clauses == [*original_goal, "(not (visited-place p195675))"]
+    assert loaded.data["events"] == original_events
+    assert loaded.data["replanning"]
+    assert loaded.graph_path == draft.graph_path
+    assert loaded.world.robot.initial == draft.world.robot.initial
+
+
 def run_office_demo(scenario, output, simulator="minimalist", timeout=135):
     process = subprocess.run(
         ["bash", "scripts/shell/run_scenario.sh", str(scenario), "--simulator", simulator,
@@ -186,6 +206,7 @@ def test_office_planner_delivers_box_and_keeps_source_waypoint_clear(tmp_path):
 def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path):
     directory = run_office_demo("scenarios/planning/detour_with_swivel_chair.yaml", tmp_path, timeout=240)
     first, replacement = read_rows(directory, "compiled_plans.jsonl")
+    assert not (directory / "compiled_plan.json").exists()
     assert first["plan_id"] != replacement["plan_id"]
     rows = read_rows(directory, "executed_actions.jsonl")
     first_rows = [row for row in rows if row["plan_id"] == first["plan_id"]]
@@ -215,14 +236,20 @@ def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path):
     assert state["objects"]["o158"] == waypoint_position(directory, "P68900", "xyz")
 
 
+def obstacle_event(name, x, y):
+    return {"tick": 1, "type": "add_obstacle", "obstacle_id": name,
+            "center": {"x": x, "y": y, "z": 0.25},
+            "size": {"x": 0.1, "y": 0.1, "z": 0.5}, "expansion_m": 0}
+
+
 @pytest.mark.parametrize("detour", [True, False])
 def test_replanning_after_route_closure(tmp_path, detour):
     dsg = tmp_path / "fixture.dsg.json"
     make_fixture(dsg)
     scenario = tmp_path / "scenario.yaml"
-    events = [{"tick": 1, "type": "block_edge", "edge": ["a", "b"]}]
+    events = [obstacle_event("direct", 0.5, 0)]
     if not detour:
-        events.append({"tick": 1, "type": "block_edge", "edge": ["a", "d"]})
+        events.append(obstacle_event("alternate", 0, 0.5))
     data = {
         "schema_version": 1,
         "scenario_id": "planner_repair",
@@ -245,8 +272,12 @@ def test_replanning_after_route_closure(tmp_path, detour):
     directory, = (tmp_path / "runs").iterdir()
     result = json.loads((directory / "result.json").read_text())
     assert result["mission_completion_success"] is detour
-    plans = [json.loads(line) for line in (directory / "compiled_plans.jsonl").read_text().splitlines()]
-    assert len(plans) == (2 if detour else 1)
+    if detour:
+        plans = read_rows(directory, "compiled_plans.jsonl")
+        assert len(plans) == 2
+    else:
+        assert (directory / "compiled_plan.json").is_file()
+        assert not (directory / "compiled_plans.jsonl").exists()
     timings = [json.loads(line) for line in (directory / "planning_timings.jsonl").read_text().splitlines()]
     assert [row["status"] for row in timings] == ["planned", "planned" if detour else "unsolvable"]
     assert all(0 < row["pddl_solver_s"] <= row["total_plan_s"] for row in timings)
@@ -282,7 +313,7 @@ def test_replanning_continues_while_holding(tmp_path):
         "dsg": dsg.name,
         "pddl_goal": "(object-in-place o1 p3)",
         "replanning": True,
-        "events": [{"tick": 1, "type": "block_edge", "edge": ["p0", "p1"]}],
+        "events": [obstacle_event("direct", 0.25, 0)],
         "initial_state": {"robot_pose": {"x": 0, "y": 0, "yaw": 0}},
         "max_duration_s": 30,
     }))

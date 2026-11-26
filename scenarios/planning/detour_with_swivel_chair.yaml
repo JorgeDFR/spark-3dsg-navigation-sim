@@ -19,4 +19,4 @@ events:
     obstacle_id: aisle_barrier
     center: {x: -6.0, y: 32.5, z: 1.5}
     size: {x: 5.0, y: 0.5, z: 1.0}
-    expansion_m: 0.1
+    expansion_m: 0.4

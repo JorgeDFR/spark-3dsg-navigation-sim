@@ -1,6 +1,7 @@
 import csv
 import json
 import math
+import os
 import signal
 import subprocess
 import time
@@ -27,15 +28,26 @@ def test_ros_scenario_artifacts(tmp_path, name, status, success):
         ["ros2", "run", "spark_navigation_sim", "scenario_runner",
          f"scenarios/validation/{name}.yaml", "--visualization", "none", "--output", str(tmp_path)],
         cwd=ROOT, capture_output=True, text=True, timeout=60,
+        env={**os.environ, "SPARK_DIAGNOSTICS": "0" if success else "1"},
     )
     assert process.returncode == 0, process.stdout + process.stderr
     run, = (tmp_path / "runs").iterdir()
-    assert {path.name for path in run.iterdir()} == {
+    files = {
         "resolved_scenario.yaml", "resolved_world.yaml", "resolved_actions.yaml",
-        "source_graph.sha256", "upstream_versions.json", "run_metadata.json",
-        "world_events.jsonl", "plan_events.jsonl", "executed_actions.jsonl",
-        "robot_poses.csv", "metrics.json", "result.json", "logs",
+        "run_metadata.json", "executed_actions.jsonl", "robot_poses.csv", "metrics.json", "result.json",
     }
+    if not success:
+        files.add("world_events.jsonl")
+    assert {path.name for path in run.iterdir()} == files
+    metadata = read_json(run / "run_metadata.json")
+    assert len(metadata["source_graph"]["sha256"]) == 64
+    assert Path(metadata["source_graph"]["path"]).is_file()
+    assert "repositories" in metadata["upstream_versions"]["core"]
+    diagnostics = tmp_path / "diagnostics"
+    if success:
+        assert not diagnostics.exists()
+    else:
+        assert (diagnostics / "runs" / run.name / "plan_events.jsonl").is_file()
     result = read_json(run / "result.json")
     assert result["scenario_outcome"] == "PASS"
     assert result["terminal_status"] == status
@@ -132,6 +144,7 @@ def test_interactive_stop_and_retry_keep_separate_attempt_records(monkeypatch, t
 
     @contextmanager
     def panel(_scenario, _options, driver, _executor, robot, directory):
+        assert not directory.is_relative_to(tmp_path)
         (directory / "simulation.rviz").write_text("test viewer config")
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         control = RunControl(driver, "test_panel", qos)

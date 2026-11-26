@@ -26,12 +26,12 @@ PLAN_TOPIC = f"{PREFIX}/compiled_plan_out"
 
 
 @contextmanager
-def heracles_session(scenario, directory, check_running):
+def heracles_session(scenario, directory, check_running, *, logs):
     run_id = uuid4().hex
     topic = f"/{scenario.world.robot.name}/sim/heracles/graph_{run_id}"
-    log_path = directory / "logs/heracles.log"
+    log_path = logs / "heracles.log"
     env = {
-        **os.environ,
+        **os.environ, "ROS_LOG_DIR": str(logs),
         "PYTHONPATH": os.pathsep.join(filter(None, (
             "/opt/heracles", "/opt/heracles-python", os.getenv("PYTHONPATH"),
         ))),
@@ -41,12 +41,12 @@ def heracles_session(scenario, directory, check_running):
             sys.executable, str(Path("scripts/python/heracles_publisher.py").resolve()),
             str(directory / "resolved_scenario.yaml"), scenario.graph_checksum,
             run_id, scenario.world.frame, topic,
-        ], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        ], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=logs.parent)
 
     def check_publisher():
         check_running()
         if process.poll() is not None:
-            raise RuntimeError(f"Heracles publisher exited. See {log_path}")
+            raise RuntimeError("Heracles publisher exited")
 
     try:
         yield topic, check_publisher
@@ -54,7 +54,7 @@ def heracles_session(scenario, directory, check_running):
         stop(process)
 
 
-def receive_snapshot(driver, executor, topic, frame, check_running, directory):
+def receive_snapshot(driver, executor, topic, frame, check_running):
     message = None
 
     def receive(msg):
@@ -69,7 +69,7 @@ def receive_snapshot(driver, executor, topic, frame, check_running, directory):
         while message is None:
             check_running()
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"Timed out waiting for the Heracles graph. See {directory / 'logs/heracles.log'}")
+                raise RuntimeError("Timed out waiting for the Heracles graph")
             executor.spin_once(timeout_sec=STEP)
         return bytes(message.layer_contents)
     finally:
@@ -78,9 +78,10 @@ def receive_snapshot(driver, executor, topic, frame, check_running, directory):
 
 @contextmanager
 def planner_session(scenario, driver, executor, recorder, check_running, graph_topic):
-    directory = recorder.directory
+    scratch = recorder.scratch
+    logs = scratch / "logs"
     frame = scenario.world.frame
-    payload = receive_snapshot(driver, executor, graph_topic, frame, check_running, directory)
+    payload = receive_snapshot(driver, executor, graph_topic, frame, check_running)
     repair = scenario.data.get("replanning", False)
     ready, plans, statuses = [], [], []
     goals = driver.create_publisher(PddlGoalMsg, f"{PREFIX}/visit_objects_pddl/pddl_goal", 10)
@@ -103,7 +104,7 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         driver.create_subscription(DsgUpdate, graph_topic, forward, qos)
 
-    log_path = directory / "logs/omniplanner.log"
+    log_path = logs / "omniplanner.log"
     with log_path.open("w") as log:
         process = subprocess.Popen([
             "ros2", "run", "omniplanner_ros", "omniplanner_node", "--ros-args",
@@ -111,14 +112,15 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
             "-p", f"plugin_config_path:={PLUGIN.resolve()}",
             "-p", f"enable_region_repair:={'true' if repair else 'false'}",
             "-p", "region_indexed_feedback:=true",
-        ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=directory)
+        ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=scratch,
+            env={**os.environ, "ROS_LOG_DIR": str(logs)})
 
     def wait_until(condition, timeout, stage):
         deadline = time.monotonic() + timeout
         while not condition():
             check_running()
             if process.poll() is not None or time.monotonic() >= deadline:
-                raise RuntimeError(f"OmniPlanner exited or timed out during {stage}. See {log_path}")
+                raise RuntimeError(f"OmniPlanner exited or timed out during {stage}")
             executor.spin_once(timeout_sec=STEP)
 
     def send(publisher, message, reason=None):

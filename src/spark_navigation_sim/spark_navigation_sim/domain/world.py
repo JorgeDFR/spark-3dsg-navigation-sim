@@ -1,16 +1,27 @@
 """Planar traversal graphs with optional waypoint elevations."""
 
 from dataclasses import asdict, dataclass, field
+from itertools import product
 from math import dist
 
 XY = tuple[float, float]
 XYZ = tuple[float, float, float]
 Edge = tuple[str, str]
 EPSILON = 1e-7
+OBSTACLE_VERTICAL_CLEARANCE_M = 0.05
 
 
 def edge_key(a: str, b: str) -> Edge:
     return min(a, b), max(a, b)
+
+
+def box_segments(center: XYZ, size: XYZ):
+    corners = list(product(*((c - s / 2, c + s / 2) for c, s in zip(center, size))))
+    for index, corner in enumerate(corners):
+        for axis in (1, 2, 4):
+            if (index & axis) == 0:
+                yield corner
+                yield corners[index | axis]
 
 
 def on_segment(point: XY, start: XY, end: XY) -> bool:
@@ -46,23 +57,16 @@ class Robot:
 
 
 @dataclass(frozen=True)
-class Event:
-    tick: int
-    kind: str
-    edge: Edge
-
-
-@dataclass(frozen=True)
 class Obstacle:
     center: XYZ
     size: XYZ
     expansion_m: float = 0.0
 
-    def intersects(self, start: XYZ, end: XYZ, radius: float) -> bool:
-        """Clip the segment to the box, expanded horizontally for robot clearance."""
+    def intersects(self, start: XYZ, end: XYZ) -> bool:
+        """Clip the segment to the expanded box, allowing for floor height variation."""
         enter, leave = 0.0, 1.0
         for origin, target, center, size, padding in zip(
-            start, end, self.center, self.size, (radius + self.expansion_m,) * 2 + (0.0,),
+            start, end, self.center, self.size, (self.expansion_m,) * 2 + (OBSTACLE_VERTICAL_CLEARANCE_M,),
         ):
             half = size / 2 + padding + EPSILON
             low, high = center - half, center + half
@@ -92,7 +96,6 @@ class World:
     robot: Robot
     waypoints: dict[str, XY]
     edges: tuple[Edge, ...]
-    closed_edges: set[Edge] = field(default_factory=set)
     objects: dict[str, XYZ] = field(default_factory=dict)
     elevations: dict[str, float] = field(default_factory=dict)
     obstacles: dict[str, Obstacle] = field(default_factory=dict)
@@ -123,6 +126,9 @@ class World:
                 return a, b
         return None
 
+    def neighbors(self, name: str) -> set[str]:
+        return {b if a == name else a for a, b in self._incident[name]}
+
     def elevation(self, point: XY, edge: Edge | None = None) -> float:
         if not self.elevations:
             return 0.0
@@ -143,22 +149,13 @@ class World:
             name: (*xy, self.elevations.get(name, 0.0)) for name, xy in self.waypoints.items()
         }
         return {edge for edge in self.edges
-                if obstacle.intersects(positions[edge[0]], positions[edge[1]], self.robot.radius)}
+                if obstacle.intersects(positions[edge[0]], positions[edge[1]])}
 
     def _update_blocked(self) -> None:
-        self.blocked = self.closed_edges.union(*self._obstacle_edges.values())
+        self.blocked = set().union(*self._obstacle_edges.values())
 
-    def apply(self, event: Event | ObstacleEvent) -> dict:
+    def apply(self, event: ObstacleEvent) -> dict:
         previous = self.blocked
-        if isinstance(event, Event):
-            if event.kind == "block_edge":
-                self.closed_edges.add(event.edge)
-            else:
-                self.closed_edges.discard(event.edge)
-            self._update_blocked()
-            return {"tick": event.tick, "type": event.kind, "edge": event.edge,
-                    "old": event.edge in previous, "new": event.edge in self.blocked}
-
         name = event.obstacle_id
         if event.obstacle is not None:
             obstacle = self.obstacles[name] = event.obstacle

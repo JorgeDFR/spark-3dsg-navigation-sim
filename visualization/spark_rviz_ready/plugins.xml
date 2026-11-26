@@ -2,4 +2,7 @@
   <class name="spark_rviz_ready/ReadyPanel" type="spark_rviz_ready::ReadyPanel" base_class_type="rviz_common::Panel">
     <description>Signals readiness after RViz starts updating displays.</description>
   </class>
+  <class name="spark_rviz_ready/ScenarioEditorPanel" type="spark_rviz_ready::ScenarioEditorPanel" base_class_type="rviz_common::Panel">
+    <description>Edits and saves scenario drafts against the displayed scene graph.</description>
+  </class>
 </library>

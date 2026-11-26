@@ -2,7 +2,7 @@
 <package format="3">
   <name>spark_rviz_ready</name>
   <version>0.1.0</version>
-  <description>Reports that the RViz update loop has started.</description>
+  <description>RViz run controls and scenario editing tools.</description>
   <maintainer email="JorgeDFR@users.noreply.github.com">JorgeDFR</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>

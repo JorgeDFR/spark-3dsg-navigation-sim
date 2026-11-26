@@ -8,6 +8,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from math import dist
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import rclpy
@@ -19,6 +20,7 @@ from robot_executor_msgs.msg import ActionResultMsg, ActionSequenceMsg
 
 from ..adapters.dcist_messages import read_plan, write_plan
 from ..domain.motion import STEP, Simulation
+from ..io.diagnostics import export_diagnostics, show_log_tails
 from ..io.results import RunRecorder
 from ..io.scenario_schema import SIMULATORS, VISUALIZATIONS, InputError, load_scenario
 from .plan_output import show_outcome
@@ -105,12 +107,16 @@ def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, ch
 
 
 def run_attempt(scenario, robot, executor, publisher, options, viewer):
+    with TemporaryDirectory(prefix="attempt-") as temporary:
+        return record_attempt(scenario, robot, executor, publisher, options, viewer, Path(temporary))
+
+
+def record_attempt(scenario, robot, executor, publisher, options, viewer, scratch):
     if viewer is not None and scenario.plan is not None:
         plan = replace(scenario.plan, plan_id=f"{scenario.plan.plan_id}-{uuid4().hex}")
         scenario = replace(scenario, plan=plan, actions_data={**scenario.actions_data, "plan_id": plan.plan_id})
     sim = new_simulation(scenario)
-    recorder = RunRecorder(options.output, options.root, scenario)
-    os.environ["ROS_LOG_DIR"] = str(recorder.directory / "logs")
+    recorder = RunRecorder(options.output, options.root, scenario, scratch=scratch)
     recorder.pose(sim)
     node = None
     stop_error = None
@@ -128,14 +134,20 @@ def run_attempt(scenario, robot, executor, publisher, options, viewer):
             from ..physics.gazebo import gazebo_session
 
             physics_session = gazebo_session(
-                sim, node, executor, recorder.directory, check_running,
+                sim, node, executor, recorder.directory, scratch, check_running,
             )
         graph_session = nullcontext((None, check_running))
         if scenario.goal is not None:
             from .planner_runner import heracles_session
 
-            graph_session = heracles_session(scenario, recorder.directory, check_running)
+            graph_session = heracles_session(
+                scenario, recorder.directory, check_running, logs=scratch / "logs",
+            )
         with physics_session, graph_session as (graph_topic, check_mission):
+            if graph_topic is not None:
+                graph_id = graph_topic.rsplit("graph_", 1)[-1]
+                recorder.update_metadata(heracles_topic=graph_topic, heracles_run_id=graph_id)
+                print(f"Heracles graph: {graph_topic}", flush=True)
             try:
                 outcome = run_mission(
                     scenario, robot, node, executor, publisher, recorder, viewer, check_mission, graph_topic,
@@ -164,6 +176,9 @@ def run_attempt(scenario, robot, executor, publisher, options, viewer):
             node.destroy_node()
     recorder.close(sim, outcome)
     show_outcome(outcome, recorder.directory)
+    if outcome["scenario_outcome"] != "PASS":
+        show_log_tails(scratch)
+    export_diagnostics(scratch, options.output, "runs", recorder.directory.name)
     if stop_error is not None:
         raise stop_error
     return outcome

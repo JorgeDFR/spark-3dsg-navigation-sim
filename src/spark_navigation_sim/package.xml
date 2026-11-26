@@ -12,6 +12,7 @@
   <exec_depend>robot_executor_msgs</exec_depend>
   <exec_depend>tf2_ros_py</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>interactive_markers</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ros2launch</exec_depend>
   <exec_depend>python3-yaml</exec_depend>

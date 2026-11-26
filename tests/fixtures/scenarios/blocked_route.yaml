@@ -8,7 +8,11 @@ actions: ../actions/follow_route.yaml
 seed: 17
 max_duration_s: 12.0
 events:
-  - {tick: 45, type: block_edge, edge: [b, c]}
+  - tick: 45
+    type: add_obstacle
+    obstacle_id: barrier
+    center: {x: 1, y: 0.5, z: 0.25}
+    size: {x: 0.1, y: 0.1, z: 0.5}
 expected:
   terminal_status: FAILED
   reason: blocked_path

@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 from math import dist
 from pathlib import Path
 import subprocess
@@ -25,6 +26,7 @@ def test_spot_physical_feedback(scenario, statuses, tmp_path):
          f"scenarios/validation/{scenario}.yaml", "--simulator", "physics",
          "--visualization", "none", "--output", str(tmp_path)],
         cwd=ROOT, capture_output=True, text=True, timeout=950,
+        env={**os.environ, "SPARK_DIAGNOSTICS": "1"},
     )
     directory, = (tmp_path / "runs").iterdir()
     assert process.returncode == 0, process.stdout + process.stderr + f"\nRun artifacts: {directory}"
@@ -35,7 +37,8 @@ def test_spot_physical_feedback(scenario, statuses, tmp_path):
     assert feedback["odom_samples"] > 10
     assert feedback["odom_frame"] == "hilbert/gazebo_floor"
     assert feedback["map_frame"] == "hilbert/map"
-    world = ET.parse(directory / "gazebo/world.sdf")
+    assert {path.name for path in (directory / "gazebo").iterdir()} == {"feedback.json"}
+    world = ET.parse(tmp_path / "diagnostics" / "runs" / directory.name / "gazebo/world.sdf")
     assert [model.get("name") for model in world.findall("world/model")] == ["floor"]
     ranges = feedback["joint_ranges_rad"]
     actions = yaml.safe_load((directory / "resolved_actions.yaml").read_text())["actions"]

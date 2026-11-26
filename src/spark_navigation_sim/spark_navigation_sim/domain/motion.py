@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from math import atan2, dist, isfinite, pi, tau
 
-from .world import EPSILON, Event, ObstacleEvent, World, XY, XYZ, on_segment
+from .world import EPSILON, ObstacleEvent, World, XY, XYZ, on_segment
 
 STEP = 0.1
 MANIPULATION_REACH = 0.75
@@ -45,9 +45,9 @@ class Result:
 
 
 class Simulation:
-    def __init__(self, world: World, events: tuple[Event | ObstacleEvent, ...] = ()):
+    def __init__(self, world: World, events: tuple[ObstacleEvent, ...] = ()):
         # Closures belong to this attempt, even when scenarios share the same layout.
-        self.world = replace(world, closed_edges=set(world.closed_edges), obstacles=dict(world.obstacles))
+        self.world = replace(world, obstacles=dict(world.obstacles))
         self.point = world.robot.initial
         self.yaw = normalize(world.robot.yaw)
         self.events = iter(events)

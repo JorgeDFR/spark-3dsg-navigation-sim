@@ -8,7 +8,7 @@ find_package(rviz_common REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(Qt5 REQUIRED COMPONENTS Widgets)
 
-add_library(spark_rviz_ready SHARED src/ready_panel.cpp)
+add_library(spark_rviz_ready SHARED src/ready_panel.cpp src/scenario_editor_panel.cpp)
 target_compile_features(spark_rviz_ready PRIVATE cxx_std_17)
 ament_target_dependencies(spark_rviz_ready pluginlib rclcpp rviz_common std_msgs)
 target_link_libraries(spark_rviz_ready Qt5::Widgets)

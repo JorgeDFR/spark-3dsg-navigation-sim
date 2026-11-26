@@ -22,9 +22,7 @@ services:
       HERACLES_PUBLISH_HZ: "${HERACLES_PUBLISH_HZ:-1}"
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       RMW_IMPLEMENTATION: "${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
-      ROS_HOME: /home/spark/output/.ros
-      XDG_CACHE_HOME: /home/spark/output/.cache
-      XDG_CONFIG_HOME: /home/spark/output/.config
+      SPARK_DIAGNOSTICS: "${DIAGNOSTICS:-0}"
       EXPECT_UID: "${HOST_UID:-1000}"
       EXPECT_GID: "${HOST_GID:-1000}"
     volumes:

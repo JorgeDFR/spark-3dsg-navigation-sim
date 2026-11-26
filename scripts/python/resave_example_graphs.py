@@ -2,7 +2,8 @@
 
 import json
 from pathlib import Path
-from tempfile import mkdtemp
+from shutil import copy2, rmtree
+from tempfile import TemporaryDirectory, mkdtemp
 
 import spark_dsg
 
@@ -23,8 +24,7 @@ def topology(graph):
     )
 
 
-def main():
-    directory = Path(mkdtemp(prefix="dsg_resave__", dir=OUTPUT))
+def resave(directory):
     for name in FILES:
         source = spark_dsg.DynamicSceneGraph.load(INPUT / name)
         if not source.has_mesh():
@@ -40,7 +40,20 @@ def main():
             header = json.load(stream)["SPARK_DSG_header"]
         if header["version"] != {"major": 1, "minor": 1, "patch": 5}:
             raise RuntimeError(f"{name}: unexpected encoding {header}")
-    print(directory)
+
+
+def main():
+    with TemporaryDirectory(prefix="dsg-resave-") as scratch:
+        directory = Path(scratch)
+        resave(directory)
+        staging = Path(mkdtemp(prefix="dsg_resave__", dir=OUTPUT))
+        try:
+            for name in FILES:
+                copy2(directory / name, staging / name)
+        except OSError:
+            rmtree(staging)
+            raise
+        print(staging)
 
 
 if __name__ == "__main__":

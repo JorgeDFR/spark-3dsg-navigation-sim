@@ -1,7 +1,6 @@
 """ROS transport, robot TF and markers for the deterministic executor."""
 
 import argparse
-from itertools import product
 from math import cos, sin
 from pathlib import Path
 
@@ -15,6 +14,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from ..adapters.dcist_messages import read_plan, write_done, write_result
 from ..domain.motion import STEP, Simulation
+from ..domain.world import box_segments
 from ..io.scenario_schema import InputError, load_scenario
 from .marker_palette import BLOCKED_EDGE, OBSTACLE_BOX, OPEN_EDGE, ROBOT_FOOTPRINT
 from .plan_output import show_plan, show_result
@@ -143,18 +143,9 @@ class ExecutorNode(Node):
         boxes.pose.orientation.w = 1.0
         boxes.scale.x = 0.035
         boxes.color.r, boxes.color.g, boxes.color.b, boxes.color.a = OBSTACLE_BOX
-        for obstacle in sim.world.obstacles.values():
-            corners = [
-                Point(x=x, y=y, z=z)
-                for x, y, z in product(*(
-                    (center - size / 2, center + size / 2)
-                    for center, size in zip(obstacle.center, obstacle.size)
-                ))
-            ]
-            for index, corner in enumerate(corners):
-                for axis_bit in (1, 2, 4):
-                    if (index & axis_bit) == 0:
-                        boxes.points.extend((corner, corners[index | axis_bit]))
+        boxes.points = [Point(x=x, y=y, z=z)
+                        for obstacle in sim.world.obstacles.values()
+                        for x, y, z in box_segments(obstacle.center, obstacle.size)]
         if not boxes.points:
             boxes.action = Marker.DELETE
         markers.append(boxes)

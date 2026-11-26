@@ -29,15 +29,18 @@ def write_jsonl(path: Path, rows) -> None:
 
 
 class RunRecorder:
-    def __init__(self, output: Path, root: Path, scenario: Scenario):
+    def __init__(self, output: Path, root: Path, scenario: Scenario, *, scratch: Path | None = None):
         self.started = time.monotonic()
         self.plan = scenario.plan
         self.planning = []
+        self.compiled_plans = []
+        self.scratch = scratch
         self.start_position_error = 0.0
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.directory = output / "runs" / f"{scenario.data['scenario_id']}__{stamp}_{uuid4().hex}"
         self.directory.mkdir(parents=True)
-        (self.directory / "logs").mkdir()
+        if scratch is not None:
+            (scratch / "logs").mkdir(parents=True)
         for name, data in (
             ("scenario", scenario.data), ("world", scenario.world_data), ("actions", scenario.actions_data),
         ):
@@ -56,22 +59,37 @@ class RunRecorder:
             locks["visualization"] = "visualization.lock.repos"
         lock_data = {name: yaml.safe_load((root / "dependencies/locks" / path).read_text())
                      for name, path in locks.items()}
-        write_json(self.directory / "upstream_versions.json", lock_data if len(locks) > 1 else lock_data["core"])
-        checksum = f"{scenario.graph_checksum}  {scenario.graph_path}"
-        (self.directory / "source_graph.sha256").write_text(checksum + "\n", encoding="utf-8")
-        write_json(self.directory / "run_metadata.json", {
+        self.metadata = {
             "command": sys.argv, **asdict(settings), "pddl_goal": scenario.goal,
             "graph_source": "heracles" if scenario.goal is not None else None,
+            "source_graph": {"path": str(scenario.graph_path), "sha256": scenario.graph_checksum},
+            "upstream_versions": lock_data,
             "backend": "gazebo_harmonic" if settings.simulator == "physics" else "minimalist",
             "seed": scenario.data["seed"], "ros_distro": os.getenv("ROS_DISTRO"),
-        })
+        }
+        self.update_metadata()
         self.trace = (self.directory / "robot_poses.csv").open("w", newline="", encoding="utf-8")
         self.writer = csv.writer(self.trace)
         self.writer.writerow(("tick", "elapsed_s", "x", "y", "yaw"))
 
+    def update_metadata(self, **fields):
+        self.metadata.update(fields)
+        pending = self.directory / ".run_metadata.tmp"
+        try:
+            write_json(pending, self.metadata)
+            pending.replace(self.directory / "run_metadata.json")
+        finally:
+            pending.unlink(missing_ok=True)
+
     def resolved_plan(self, plan):
         self.plan = plan
-        write_json(self.directory / "compiled_plan.json", asdict(plan))
+        self.compiled_plans.append(asdict(plan))
+        single = self.directory / "compiled_plan.json"
+        if len(self.compiled_plans) == 1:
+            write_json(single, self.compiled_plans[0])
+        else:
+            write_jsonl(self.directory / "compiled_plans.jsonl", self.compiled_plans)
+            single.unlink(missing_ok=True)
 
     def record_planning(self, plan_id, status, total, solver):
         self.planning.append({
@@ -85,8 +103,10 @@ class RunRecorder:
 
     def close(self, sim: Simulation, outcome: dict) -> None:
         self.trace.close()
-        write_jsonl(self.directory / "world_events.jsonl", sim.world_events)
-        write_jsonl(self.directory / "plan_events.jsonl", sim.plan_events)
+        if sim.world_events:
+            write_jsonl(self.directory / "world_events.jsonl", sim.world_events)
+        if self.scratch is not None:
+            write_jsonl(self.scratch / "plan_events.jsonl", sim.plan_events)
         write_jsonl(self.directory / "executed_actions.jsonl", map(asdict, sim.results))
         counts = Counter(result.status for result in sim.results)
         robot = sim.world.robot

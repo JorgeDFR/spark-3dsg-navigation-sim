@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from spark_navigation_sim.domain.motion import Action, Plan
-from spark_navigation_sim.domain.world import Event
+from spark_navigation_sim.domain.world import Obstacle, ObstacleEvent
 from spark_navigation_sim.io.scenario_schema import load_world, load_yaml
 from spark_navigation_sim.physics.gait import HIP_OFFSET, LOWER_LENGTH, UPPER_X, UPPER_Z, leg_angles, leg_targets
 from spark_navigation_sim.physics.model import write_world
@@ -53,7 +53,8 @@ def test_physics_follow_requires_measured_progress_and_respects_closure():
         sim.step()
     assert sim.results[0].status == "SUCCESS"
 
-    closed = GazeboSimulation(world, (Event(4, "block_edge", world.edges[0]),))
+    box = Obstacle((0.25, 0.0, 0.25), (0.1, 0.1, 0.5))
+    closed = GazeboSimulation(world, (ObstacleEvent(4, "add_obstacle", "barrier", box),))
     closed.controller = sim.controller
     closed.observe_base((0.0, 0.0), 0.0, 0.0)
     closed.submit(plan)

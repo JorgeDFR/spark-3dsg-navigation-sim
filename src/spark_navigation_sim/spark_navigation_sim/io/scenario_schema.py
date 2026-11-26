@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from ..domain.motion import STEP, Action, Plan
-from ..domain.world import EPSILON, Event, Obstacle, ObstacleEvent, Robot, World, edge_key, interior_crossing, on_segment
+from ..domain.world import EPSILON, Obstacle, ObstacleEvent, Robot, World, edge_key, interior_crossing, on_segment
 
 
 VISUALIZATIONS = ("none", "rviz")
@@ -186,7 +186,7 @@ class Scenario:
     graph_path: Path
     graph: object | None
     graph_checksum: str
-    events: tuple[Event | ObstacleEvent, ...]
+    events: tuple[ObstacleEvent, ...]
     max_ticks: int
 
 
@@ -224,7 +224,7 @@ def load_actions(actions_data: dict, world: World) -> Plan:
     return Plan(identifier(actions_data["plan_id"], "plan_id"), world.robot.name, tuple(actions))
 
 
-def load_events(data, world: World, max_ticks: int) -> tuple[Event | ObstacleEvent, ...]:
+def load_events(data, world: World, max_ticks: int) -> tuple[ObstacleEvent, ...]:
     events = []
     active = set()
     for raw in items(data, "events"):
@@ -234,23 +234,17 @@ def load_events(data, world: World, max_ticks: int) -> tuple[Event | ObstacleEve
         if tick > max_ticks or (events and tick < events[-1].tick):
             raise InputError("event ticks must be ordered and within the scenario duration")
         kind = raw["type"]
-        if kind in ("block_edge", "unblock_edge"):
-            fields(raw, "tick type edge")
-            edge = read_edge(raw["edge"], world.waypoints)
-            if edge not in world.edges:
-                raise InputError(f"edge {edge} is not traversable")
-            events.append(Event(tick, kind, edge))
-        elif kind == "add_obstacle":
+        if kind == "add_obstacle":
             fields(raw, "tick type obstacle_id center size", "expansion_m")
             name = identifier(raw["obstacle_id"], "obstacle ID")
             if name in active:
                 raise InputError(f"obstacle {name} is already active")
             center = xyz(raw["center"], "obstacle center")
             size = xyz(raw["size"], "obstacle size")
-            expansion = number(raw.get("expansion_m", 0), "obstacle expansion_m")
+            expansion = number(raw.get("expansion_m", world.robot.radius), "obstacle expansion_m")
             if min(size) <= 0 or expansion < 0:
                 raise InputError("obstacle size must be positive and expansion_m must be non-negative")
-            padding = world.robot.radius + expansion
+            padding = expansion
             if any(not isfinite(abs(c) + s / 2 + extra)
                    for c, s, extra in zip(center, size, (padding, padding, 0.0))):
                 raise InputError("expanded obstacle bounds must be finite")

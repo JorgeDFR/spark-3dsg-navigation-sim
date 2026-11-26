@@ -113,7 +113,7 @@ RUN --mount=from=visualization-builder,source=/viz-packages,target=/tmp/visualiz
       python3-pytest python3-rich python3-yaml ros-jazzy-tf2-ros-py ros-jazzy-visualization-msgs \
       ros-jazzy-rmw-fastrtps-cpp ros-jazzy-ros2launch ros-jazzy-nav-msgs ros-jazzy-rosidl-default-runtime \
       python3-numpy python3-shapely python3-networkx python3-parse python3-ruamel.yaml python3-scipy python3-venv \
-      ros-jazzy-tf-transformations ros-jazzy-rviz2 \
+      ros-jazzy-tf-transformations ros-jazzy-rviz2 ros-jazzy-interactive-markers \
       libgl1-mesa-dri libgoogle-glog0v6t64 libpcl-common1.14 libpcl-kdtree1.14 libpcl-octree1.14 python3-rosdep \
     && (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
     && rosdep update --rosdistro jazzy \

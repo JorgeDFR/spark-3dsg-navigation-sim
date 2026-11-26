@@ -2,7 +2,6 @@
 
 import os
 import subprocess
-import sys
 import time
 from contextlib import contextmanager
 from math import isfinite
@@ -21,6 +20,7 @@ from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from ..domain.motion import STEP
+from ..io.diagnostics import export_diagnostics, show_log_tails
 from ..io.scenario_schema import InputError, load_yaml
 from .marker_palette import ACTIVE_PATH, CARRIED_OBJECT, INACTIVE_PATH, PATH_OUTLINE, TASK_TARGET, WORLD_OBJECT
 from .processes import stop
@@ -295,11 +295,16 @@ def visualized(scenario, options, driver, executor, robot):
         return
     if not isfinite(options.visualization_timeout) or options.visualization_timeout <= 0:
         raise ValueError("visualization timeout must be finite and positive")
-    options.output.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".viewer-", dir=options.output) as temporary:
+    with TemporaryDirectory(prefix="viewer-") as temporary:
         directory = Path(temporary)
-        with rviz_session(scenario, options, driver, executor, robot, directory) as control:
-            yield control
+        try:
+            with rviz_session(scenario, options, driver, executor, robot, directory) as control:
+                yield control
+        except Exception:
+            show_log_tails(directory)
+            raise
+        finally:
+            export_diagnostics(directory, options.output, "viewers", directory.name)
 
 
 @contextmanager
@@ -385,12 +390,6 @@ def rviz_session(scenario, options, driver, executor, robot, directory):
         control.state = "idle"
         control.status.publish(String(data="Ready to start"))
         yield control
-    except Exception:
-        for log in sorted(directory.glob("*.log")):
-            with log.open("rb") as stream:
-                stream.seek(max(0, log.stat().st_size - 4096))
-                print(f"\n{log.name}\n{stream.read().decode(errors='replace')}", file=sys.stderr, flush=True)
-        raise
     finally:
         robot.action_display = None
         for process in reversed(processes):

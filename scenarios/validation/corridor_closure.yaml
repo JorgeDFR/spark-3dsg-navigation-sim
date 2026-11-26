@@ -11,10 +11,11 @@ max_duration_s: 240
 actions: ../../examples/action_sequences/corridor_checkpoints.yaml
 events:
 - tick: 55
-  type: block_edge
-  edge:
-  - P72327
-  - P72325
+  type: add_obstacle
+  obstacle_id: corridor_barrier
+  center: {x: -5.9422, y: 32.2949, z: 1.25}
+  size: {x: 0.2, y: 0.2, z: 0.6}
+  expansion_m: 0
 expected:
   terminal_status: FAILED
   reason: blocked_path
