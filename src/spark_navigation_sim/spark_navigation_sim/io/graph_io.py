@@ -54,6 +54,14 @@ def load_snapshot(path: Path):
     return graph, checksum
 
 
+def object_symbol(name: str):
+    import spark_dsg
+
+    if not re.fullmatch(r"o(?:0|[1-9][0-9]{0,16})", name) or int(name[1:]) >= 2**56:
+        raise InputError(f"initial_state.objects: expected a DSG object ID such as o109, got {name!r}")
+    return spark_dsg.NodeSymbol("O", int(name[1:]))
+
+
 def summarize(graph) -> dict:
     return {
         "nodes": graph.num_nodes(),

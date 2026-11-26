@@ -354,3 +354,23 @@ def test_replacing_a_pending_pick_starts_a_fresh_duration():
     sim.step()
     assert sim.held_object == "parcel"
     assert sim.results[-1].status == "SUCCESS"
+
+
+def test_failed_graph_commit_leaves_pick_unapplied():
+    config = scenario("inspect_and_move")
+    sim = Simulation(config.world)
+    pick = config.plan.actions[1]
+    sim.submit(replace(config.plan, actions=(pick,)))
+
+    def fail_commit(action):
+        assert action is pick
+        raise RuntimeError("database unavailable")
+
+    sim.commit_manipulation = fail_commit
+    for _ in range(19):
+        sim.step()
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        sim.step()
+    assert sim.held_object is None
+    assert sim.objects == config.world.objects
+    assert not sim.results

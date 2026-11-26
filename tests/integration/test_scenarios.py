@@ -141,6 +141,7 @@ def test_interactive_stop_and_retry_keep_separate_attempt_records(monkeypatch, t
 
     scenario = load_scenario(ROOT / "tests/fixtures/scenarios/static_follow.yaml", visualization="rviz")
     outcomes = []
+    printed_log_tails = []
 
     @contextmanager
     def panel(_scenario, _options, driver, _executor, robot, directory):
@@ -168,10 +169,14 @@ def test_interactive_stop_and_retry_keep_separate_attempt_records(monkeypatch, t
         yield control
 
     monkeypatch.setattr(visualization, "rviz_session", panel)
+    monkeypatch.setattr(scenario_runner, "show_log_tails", printed_log_tails.append)
     monkeypatch.setenv("ROS_LOG_DIR", str(tmp_path / "ros_logs"))
     options = SimpleNamespace(root=ROOT, output=tmp_path, visualization_timeout=15)
     assert scenario_runner.run(scenario, options) == 0
     assert [outcome["reason"] for outcome in outcomes] == ["simulation_stopped", "waypoints_reached"]
+    assert [outcome["scenario_outcome"] for outcome in outcomes] == ["STOPPED", "PASS"]
+    assert outcomes[0]["terminal_status"] == "PREEMPTED"
+    assert not printed_log_tails
     assert not list(tmp_path.glob(".viewer-*"))
     assert not (tmp_path / "viewers").exists()
     first, second = sorted((tmp_path / "runs").iterdir())

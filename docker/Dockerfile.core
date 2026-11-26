@@ -111,7 +111,7 @@ FROM base AS runtime-dependencies
 RUN --mount=from=visualization-builder,source=/viz-packages,target=/tmp/visualization-src,ro \
     apt-get update && apt-get install -y --no-install-recommends \
       python3-pytest python3-rich python3-yaml ros-jazzy-tf2-ros-py ros-jazzy-visualization-msgs \
-      ros-jazzy-rmw-fastrtps-cpp ros-jazzy-ros2launch ros-jazzy-nav-msgs ros-jazzy-rosidl-default-runtime \
+      ros-jazzy-rmw-fastrtps-cpp ros-jazzy-ros2launch ros-jazzy-nav-msgs ros-jazzy-std-srvs ros-jazzy-rosidl-default-runtime \
       python3-numpy python3-shapely python3-networkx python3-parse python3-ruamel.yaml python3-scipy python3-venv \
       ros-jazzy-tf-transformations ros-jazzy-rviz2 ros-jazzy-interactive-markers \
       libgl1-mesa-dri libgoogle-glog0v6t64 libpcl-common1.14 libpcl-kdtree1.14 libpcl-octree1.14 python3-rosdep \
@@ -127,7 +127,7 @@ COPY --from=graph-builder /opt/spark_graph_ws/install /opt/spark_graph_ws/instal
 COPY --from=graph-builder /graph-src/spark_dsg/LICENSE /usr/share/doc/spark_dsg/LICENSE
 COPY --from=graph-builder /graph-src/hydra/LICENSE /usr/share/doc/hydra_msgs/LICENSE
 ENV GRAPH_WS=/opt/spark_graph_ws \
-    PYTHONPATH=/opt/spark_graph_ws/install/lib/python3.12/site-packages
+    PYTHONPATH=/opt/spark_graph_ws/install/lib/python3.12/site-packages:/opt/heracles-python
 COPY dependencies/planner.requirements.txt /tmp/planner.requirements.txt
 RUN python3 -m venv --system-site-packages /opt/planner-env \
     && /opt/planner-env/bin/pip install --no-deps --no-cache-dir --only-binary=:all: -r /tmp/planner.requirements.txt

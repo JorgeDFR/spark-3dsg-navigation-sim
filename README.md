@@ -14,7 +14,7 @@ make run VISUALIZATION=none
 
 This runs the Office corridor checkpoints mission once and prints its outcome and run directory. To watch the same mission, run `make run` from an X11 or XWayland session and click **Start simulation** in RViz's **Simulation** panel.
 
-RViz stays open for inspection after the attempt. Use **Stop attempt** during a run or **Retry from start** to restore the initial state and run again. A planning scenario computes a fresh plan on retry. Close RViz or press **Ctrl+C** in the terminal to end the session.
+RViz stays open for inspection after the attempt. **Stop attempt** ends the current run and records a `STOPPED` outcome. **Retry from start** restores the initial state and runs again. A planning scenario computes a fresh plan on retry. Close RViz or press **Ctrl+C** in the terminal to end the session.
 
 ## Choose a mission
 
@@ -25,6 +25,7 @@ Set `SCENARIO` to one of the paths below. Add `VISUALIZATION=none` to run it hea
 | Corridor checkpoints | [corridor_checkpoints.yaml](scenarios/validation/corridor_checkpoints.yaml) | Follow a scripted Office route. |
 | Reach a nearby waypoint | [reach_nearby_waypoint.yaml](scenarios/planning/reach_nearby_waypoint.yaml) | Follow an Office route of at least eight edges from a single PDDL goal. |
 | Relocate a swivel chair | [relocate_swivel_chair.yaml](scenarios/planning/relocate_swivel_chair.yaml) | Approach from the open north aisle, pick up the chair, and stage it by the cabinets. |
+| Relocate a shifted swivel chair | [relocate_swivel_chair_shifted.yaml](scenarios/planning/relocate_swivel_chair_shifted.yaml) | Repeat the chair mission with a different starting position for the chair. |
 | Deliver a supply box | [deliver_supply_box.yaml](scenarios/planning/deliver_supply_box.yaml) | Follow the route, inspect the box, pick it up, and set it down by the far-east desk. |
 | Detour while carrying a chair | [detour_with_swivel_chair.yaml](scenarios/planning/detour_with_swivel_chair.yaml) | A timed barrier closes the direct aisle. RViz shows its orange box and the blocked edges in red as the robot replans around it. |
 
@@ -36,7 +37,7 @@ To add a timed barrier to your own mission, see [Schedule an obstacle](docs/SCEN
 make run SCENARIO=scenarios/planning/deliver_supply_box.yaml VISUALIZATION=none
 ```
 
-Planning runs import the scenario's scene graph into Heracles before sending the PDDL goal. Set `initial_state.objects` to relocate graph objects at startup. [Scenario configuration](docs/SCENARIO_FORMAT.md#set-a-planning-goal) · [ROS topic and database access](docs/INTERFACES.md#read-or-update-the-planning-graph)
+Planning runs import the scene graph into Heracles before **Ready to start**. RViz and the planner use that published graph. Set `initial_state.objects` to change starting locations or enable `manipulation_graph: write_back` to reflect successful picks and placements in the graph. [Set object starting positions](docs/SCENARIO_FORMAT.md#set-object-starting-positions) · [Configure manipulation write-back](docs/SCENARIO_FORMAT.md#choose-how-manipulation-updates-the-graph)
 
 ## Create and edit scenarios in RViz
 

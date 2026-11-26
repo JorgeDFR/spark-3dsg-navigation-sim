@@ -36,7 +36,7 @@ Set `TEST_SUITE=graph`, `planner`, or `physics` to run one suite. The physics su
 make test-integration TEST_SUITE=graph DSG=/home/spark/data/scenes/my_scene.json
 ```
 
-Run `make test-integration TEST_SUITE=planner` to exercise the Office planning demos and verify that scenario object overrides reach OmniPlanner. The suite checks that the nearby waypoint route covers more than five edges, the patrol skips excluded waypoints, and the supply box reaches its drop-off. It also checks that the chair detour avoids every edge closed by the barrier and resumes with the chair still held. The tests cover an unsolvable closure and capture `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` when checking Heracles graph updates.
+Run `make test-integration TEST_SUITE=planner` to exercise the Office planning demos and verify that scenario object overrides reach OmniPlanner. The suite checks that the nearby waypoint route covers more than five edges, the patrol skips excluded waypoints, and the supply box reaches its drop-off. The chair detour exercises both manipulation modes and checks that replanning resumes with the chair still held. The suite also checks Hydra's live semantic and separate mesh topics, object removal and reattachment, and restoration on retry. It captures `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` when checking Heracles graph updates.
 
 Test workspaces live in container scratch. To keep the files for inspection, add `DIAGNOSTICS=1` to `make test` or `make test-integration`. For example:
 

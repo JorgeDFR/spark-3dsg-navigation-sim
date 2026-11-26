@@ -14,6 +14,7 @@ from omniplanner_msgs.msg import PddlGoalMsg, RegionPlanStatus, RegionReplanRequ
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from robot_executor_msgs.msg import ActionSequenceMsg
 from ros_system_monitor_msgs.msg import NodeInfoMsg
+from std_srvs.srv import Trigger
 
 from ..domain.motion import STEP
 from .graph_publisher_node import SnapshotPublisher
@@ -54,12 +55,13 @@ def heracles_session(scenario, directory, check_running, *, logs):
         stop(process)
 
 
-def receive_snapshot(driver, executor, topic, frame, check_running):
+def receive_snapshot(driver, executor, topic, frame, check_running, *, minimum_sequence=0):
     message = None
 
     def receive(msg):
         nonlocal message
-        if msg.full_update and msg.header.frame_id == frame and msg.layer_contents:
+        if (msg.full_update and msg.header.frame_id == frame and msg.layer_contents
+                and msg.sequence_number >= minimum_sequence):
             message = msg
 
     qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -74,6 +76,30 @@ def receive_snapshot(driver, executor, topic, frame, check_running):
         return bytes(message.layer_contents)
     finally:
         driver.destroy_subscription(subscription)
+
+
+def reset_heracles(driver, executor, topic, frame, check_running):
+    client = driver.create_client(Trigger, f"{topic}/reset")
+    deadline = time.monotonic() + 45
+
+    def wait():
+        check_running()
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Timed out resetting the Heracles graph")
+        executor.spin_once(timeout_sec=STEP)
+
+    try:
+        while not client.service_is_ready():
+            wait()
+        response = client.call_async(Trigger.Request())
+        while not response.done():
+            wait()
+        result = response.result()
+        if not result.success:
+            raise RuntimeError(f"Heracles reset failed: {result.message}")
+        receive_snapshot(driver, executor, topic, frame, check_running, minimum_sequence=int(result.message))
+    finally:
+        driver.destroy_client(client)
 
 
 @contextmanager

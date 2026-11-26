@@ -50,14 +50,15 @@ Added goals stay marked in lavender across tabs with compact labels such as `vis
 | `scenario_id` | A name beginning with a letter. Use letters, digits, underscores, and hyphens. |
 | `dsg` | Path to a saved Spark-DSG JSON snapshot. |
 | `world` or `generate_world` | Choose one. Provide a world YAML path or set `generate_world: true`. |
-| `initial_state.robot_pose` | `{x, y, yaw}` in the world frame, with distances in meters and yaw in radians. Start on a traversable edge, including either endpoint. |
-| `initial_state.objects` | Optional XYZ positions keyed by object ID. These entries add or override positions in the simulated world. PDDL scenarios require each listed ID in the graph’s `OBJECTS` layer. |
+| `initial_state.robot_pose` | Required `{x, y, yaw}` in the world frame, with distances in meters and yaw in radians. Start on a traversable edge, including either endpoint. |
+| `initial_state.objects` | Optional `{x, y, z}` positions in world-frame meters, keyed by object ID. These entries add or override positions in the simulated world. PDDL scenarios require each listed ID in the graph’s `OBJECTS` layer. |
 | `max_duration_s` | Positive simulation time budget in seconds. Allow time for turning, navigation, and task actions. |
 | `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
 | `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
 | `events` | Optional timed obstacle placements and removals. |
 | `replanning` | Optional Boolean for PDDL scenarios. Set to `true` to repair an interrupted plan. |
+| `manipulation_graph` | Optional for PDDL scenarios. `unchanged` (default) keeps simulated picks and placements in task state. `write_back` also commits them to Heracles. |
 | `expected` | Optional expected `terminal_status` (`SUCCESS` or `FAILED`) and `reason`. By default, all actions must succeed. |
 | `seed` | Optional nonnegative integer recorded with the run. Defaults to `0`. |
 
@@ -117,7 +118,39 @@ The domain also defines the predicates below. The default grounder selects which
 
 Use robot `hilbert` with the bundled planner. Each world waypoint needs a distinct, quoted decimal `dsg_node` ID for its `MESH_PLACES` node and XY coordinates within 2 cm of that node. Generated worlds supply these bindings.
 
-To override an object's starting position, set `initial_state.objects` with lowercase object IDs and XYZ coordinates in the world frame. Heracles shifts the object and its bounding box before publishing the first snapshot. OmniPlanner associates objects with their nearest waypoints and checks pickup and placement reach from adjacent stances. Each retry reapplies the starting overrides.
+## Set object starting positions
+
+Set `initial_state.objects` to add or override object positions in the simulated world. Supply all three coordinates in world-frame meters and keep the required `robot_pose` in the same block. For a PDDL scenario, use lowercase IDs from the scene graph’s `OBJECTS` layer.
+
+```yaml
+initial_state:
+  robot_pose: {x: 0, y: 0, yaw: 0}
+  objects:
+    o42: {x: 1.5, y: 2.0, z: 0.8}
+```
+
+Use a traversable robot pose and object IDs and coordinates from your own scene. For PDDL missions, Heracles moves each overridden object and its bounding box before publishing the first graph. OmniPlanner associates the object with its nearest waypoint and checks whether it can reach the object from an adjacent stance.
+
+Check the effective starting positions in `resolved_world.yaml`. For a planned pickup from the starting location, compare the `PICK` target in the compiled plan with the object's starting position. In RViz, **Semantic scene graph** shows the overrides before **Start simulation**. Toggle off **Scene mesh** if the original scan obscures the shifted markers. **Retry from start** reapplies the overrides.
+
+For a runnable comparison, use the [original chair mission](../scenarios/planning/relocate_swivel_chair.yaml) and the [shifted chair mission](../scenarios/planning/relocate_swivel_chair_shifted.yaml).
+
+## Choose how manipulation updates the graph
+
+Set the top-level `manipulation_graph` field in a PDDL scenario to control how successful picks and placements affect the Heracles graph.
+
+| Value | Effect |
+| --- | --- |
+| `unchanged` (default) | Picks and placements update simulator task state only. **Plan and task state** shows simulated object motion. **Semantic scene graph** continues to show the graph published by Heracles, including any edits made directly in Neo4j. |
+| `write_back` | Picks and placements also update Neo4j. The resulting graph changes appear in **Semantic scene graph**. |
+
+To enable write-back, add the following to the scenario YAML and run the mission as usual.
+
+```yaml
+manipulation_graph: write_back
+```
+
+In write-back mode, **PICK** removes the object and its incident edges from the published graph. **PLACE** restores the object with the same ID and retains its attributes. The write-back treats the target Z as the support height and translates the object so the lowest point of its bounding box rests at that height. For objects without a valid bounding box, the object position uses the target Z directly. Each original place attachment is reconnected to the nearest node in its original layer (`PLACES` or `MESH_PLACES`) by 3D distance from the placement target. An object that started without a place attachment gains none. If Neo4j cannot commit the change, the attempt reports an error. **Retry from start** restores the initial simulator and graph state before replanning.
 
 ## Write a scripted action sequence
 

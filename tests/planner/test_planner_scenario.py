@@ -157,18 +157,9 @@ def test_office_planner_inspects_workstation(tmp_path):
     assert state["inspected"] == ["o383"]
 
 
-@pytest.mark.parametrize("pickup_xyz", [None, [-3.94, 34.65, 1.38]])
-def test_office_planner_relocates_swivel_chair(tmp_path, pickup_xyz):
-    source = ROOT / "scenarios/planning/relocate_swivel_chair.yaml"
-    path = source
-    if pickup_xyz is not None:
-        scenario = yaml.safe_load(source.read_text())
-        for key in ("dsg", "world"):
-            scenario[key] = str((source.parent / scenario[key]).resolve())
-        scenario["initial_state"]["objects"] = {"o158": dict(zip("xyz", pickup_xyz))}
-        path = tmp_path / "scenario.yaml"
-        path.write_text(yaml.safe_dump(scenario))
-    directory = run_office_demo(path, tmp_path)
+@pytest.mark.parametrize("scenario_name", ["relocate_swivel_chair", "relocate_swivel_chair_shifted"])
+def test_office_planner_relocates_swivel_chair(tmp_path, scenario_name):
+    directory = run_office_demo(f"scenarios/planning/{scenario_name}.yaml", tmp_path)
     rows = read_rows(directory, "executed_actions.jsonl")
     assert {row["action_type"] for row in rows} == {"FOLLOW", "GAZE", "PICK", "PLACE"}
     assert all(row["status"] == "SUCCESS" for row in rows)
@@ -203,8 +194,17 @@ def test_office_planner_delivers_box_and_keeps_source_waypoint_clear(tmp_path):
     assert state["objects"]["o372"] == waypoint_position(directory, "P206436", "xyz")
 
 
-def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path):
-    directory = run_office_demo("scenarios/planning/detour_with_swivel_chair.yaml", tmp_path, timeout=240)
+@pytest.mark.parametrize("mode", ["unchanged", "write_back"])
+def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path, mode):
+    source = ROOT / "scenarios/planning/detour_with_swivel_chair.yaml"
+    scenario = yaml.safe_load(source.read_text())
+    for key in ("world", "dsg"):
+        scenario[key] = str((source.parent / scenario[key]).resolve())
+    scenario["manipulation_graph"] = mode
+    path = tmp_path / source.name
+    path.write_text(yaml.safe_dump(scenario))
+    directory = run_office_demo(path, tmp_path, timeout=240)
+    assert json.loads((directory / "run_metadata.json").read_text())["manipulation_graph"] == mode
     first, replacement = read_rows(directory, "compiled_plans.jsonl")
     assert not (directory / "compiled_plan.json").exists()
     assert first["plan_id"] != replacement["plan_id"]

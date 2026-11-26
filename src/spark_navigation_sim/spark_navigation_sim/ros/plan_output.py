@@ -68,6 +68,7 @@ def show_result(result: Result, tick: int, total: int) -> None:
 def show_outcome(outcome: dict, directory) -> None:
     status = outcome["scenario_outcome"]
     console.print()
-    console.print(Text.assemble((status, "bold green" if status == "PASS" else "bold red"),
+    style = {"PASS": "bold green", "STOPPED": "bold yellow"}.get(status, "bold red")
+    console.print(Text.assemble((status, style),
                                 f"  {outcome['reason'].replace('_', ' ')}"))
     console.print(Text.assemble(("  Artifacts  ", "dim"), str(directory)), soft_wrap=True)

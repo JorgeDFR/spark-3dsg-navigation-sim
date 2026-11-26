@@ -155,13 +155,7 @@ class GazeboSimulation(Simulation):
             if status == "FAILED":
                 self.fail(detail)
             elif status == "SUCCESS":
-                if action.kind == "PICK":
-                    self.held_object = action.object_id
-                    self.objects.pop(action.object_id, None)
-                else:
-                    self.objects[action.object_id] = action.target
-                    self.held_object = None
-                self._complete(status, detail)
+                self._complete_manipulation(action, detail)
 
     def _follow(self, action):
         goal = action.points[self.waypoint]

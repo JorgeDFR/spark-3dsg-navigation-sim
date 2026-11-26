@@ -265,7 +265,7 @@ def load_events(data, world: World, max_ticks: int) -> tuple[ObstacleEvent, ...]
 def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario:
     data = load_yaml(path)
     fields(data, "schema_version scenario_id max_duration_s dsg initial_state",
-           "visualization simulator world generate_world seed actions pddl_goal events expected replanning")
+           "visualization simulator world generate_world seed actions pddl_goal events expected replanning manipulation_graph")
     version(data)
     initial_state = data["initial_state"]
     fields(initial_state, "robot_pose", "objects")
@@ -295,6 +295,10 @@ def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario
     )
     planning = "pddl_goal" in data
     goal = data.get("pddl_goal")
+    if "manipulation_graph" in data:
+        if not planning:
+            raise InputError("manipulation_graph requires a PDDL scenario")
+        choice(data["manipulation_graph"], "manipulation_graph", ("unchanged", "write_back"))
     if "replanning" in data and (not planning or type(data["replanning"]) is not bool):
         raise InputError("replanning: expected a boolean in a PDDL scenario")
     if planning and (

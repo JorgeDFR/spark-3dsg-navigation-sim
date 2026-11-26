@@ -55,6 +55,7 @@ def test_rviz_defaults_and_headless_overrides(scenario_file):
     ({"simulator": False}, "simulator"),
     ({"pddl_goal": "(visited-place p2)"}, "exactly one of actions or pddl_goal"),
     ({"generate_world": True}, "exactly one of world or generate_world"),
+    ({"manipulation_graph": "write_back"}, "manipulation_graph requires a PDDL scenario"),
 ])
 def test_incompatible_settings_are_rejected(scenario_file, override, error):
     path, data = scenario_file

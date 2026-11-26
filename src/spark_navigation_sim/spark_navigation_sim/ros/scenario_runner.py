@@ -4,7 +4,7 @@ import argparse
 import os
 import signal
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from math import dist
 from pathlib import Path
@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import rclpy
+import yaml
 from ament_index_python.packages import PackageNotFoundError, get_package_prefix
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -25,7 +26,7 @@ from ..io.results import RunRecorder
 from ..io.scenario_schema import SIMULATORS, VISUALIZATIONS, InputError, load_scenario
 from .plan_output import show_outcome
 from .executor_node import RESULT_QOS, ExecutorNode
-from .visualization import add_arguments, visualized
+from .visualization import AttemptStopped, add_arguments, visualized
 
 
 def new_simulation(scenario):
@@ -35,6 +36,30 @@ def new_simulation(scenario):
 
         backend = GazeboSimulation
     return backend(scenario.world, scenario.events)
+
+
+@contextmanager
+def scenario_graph(scenario, options):
+    if scenario.goal is None:
+        yield None, lambda: None
+        return
+
+    from .planner_runner import heracles_session
+
+    with TemporaryDirectory(prefix="graph-") as temporary:
+        directory = Path(temporary)
+        logs = directory / "logs"
+        logs.mkdir()
+        (directory / "resolved_scenario.yaml").write_text(yaml.safe_dump(scenario.data))
+        try:
+            with heracles_session(scenario, directory, lambda: None, logs=logs) as (topic, check):
+                print(f"Heracles graph: {topic}", flush=True)
+                yield topic, check
+        except Exception:
+            show_log_tails(directory)
+            raise
+        finally:
+            export_diagnostics(directory, options.output, "graphs", directory.name)
 
 
 def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, check_running, graph_topic):
@@ -106,12 +131,12 @@ def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, ch
     }
 
 
-def run_attempt(scenario, robot, executor, publisher, options, viewer):
+def run_attempt(scenario, robot, executor, publisher, options, viewer, graph, retry=False):
     with TemporaryDirectory(prefix="attempt-") as temporary:
-        return record_attempt(scenario, robot, executor, publisher, options, viewer, Path(temporary))
+        return record_attempt(scenario, robot, executor, publisher, options, viewer, Path(temporary), graph, retry)
 
 
-def record_attempt(scenario, robot, executor, publisher, options, viewer, scratch):
+def record_attempt(scenario, robot, executor, publisher, options, viewer, scratch, graph, retry):
     if viewer is not None and scenario.plan is not None:
         plan = replace(scenario.plan, plan_id=f"{scenario.plan.plan_id}-{uuid4().hex}")
         scenario = replace(scenario, plan=plan, actions_data={**scenario.actions_data, "plan_id": plan.plan_id})
@@ -120,15 +145,30 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
     recorder.pose(sim)
     node = None
     stop_error = None
+    graph_topic, check_graph = graph
 
     def check_running():
         if viewer is not None:
             viewer.check_running()
+        check_graph()
 
     try:
         robot.prepare_attempt(sim, recorder.pose)
         node = Node("scenario_attempt", namespace=robot.get_namespace())
         executor.add_node(node)
+        writer = nullcontext()
+        if graph_topic is not None:
+            graph_id = graph_topic.rsplit("graph_", 1)[-1]
+            mode = scenario.data.get("manipulation_graph", "unchanged")
+            recorder.update_metadata(heracles_topic=graph_topic, heracles_run_id=graph_id, manipulation_graph=mode)
+            if retry:
+                from .planner_runner import reset_heracles
+
+                reset_heracles(node, executor, graph_topic, sim.world.frame, check_running)
+            if mode == "write_back":
+                from ..io.heracles_manipulation import manipulation_writer
+
+                writer = manipulation_writer(scenario.graph, graph_id)
         physics_session = nullcontext()
         if scenario.settings.simulator == "physics":
             from ..physics.gazebo import gazebo_session
@@ -136,24 +176,15 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
             physics_session = gazebo_session(
                 sim, node, executor, recorder.directory, scratch, check_running,
             )
-        graph_session = nullcontext((None, check_running))
-        if scenario.goal is not None:
-            from .planner_runner import heracles_session
-
-            graph_session = heracles_session(
-                scenario, recorder.directory, check_running, logs=scratch / "logs",
-            )
-        with physics_session, graph_session as (graph_topic, check_mission):
-            if graph_topic is not None:
-                graph_id = graph_topic.rsplit("graph_", 1)[-1]
-                recorder.update_metadata(heracles_topic=graph_topic, heracles_run_id=graph_id)
-                print(f"Heracles graph: {graph_topic}", flush=True)
+        with physics_session, writer as commit:
+            sim.commit_manipulation = commit
             try:
                 outcome = run_mission(
-                    scenario, robot, node, executor, publisher, recorder, viewer, check_mission, graph_topic,
+                    scenario, robot, node, executor, publisher, recorder, viewer, check_running, graph_topic,
                 )
             finally:
                 robot.accept_commands = False
+                sim.commit_manipulation = None
     except (Exception, KeyboardInterrupt) as error:
         interrupted = isinstance(error, KeyboardInterrupt)
         if interrupted:
@@ -162,7 +193,7 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
         sim.cancel(reason)
         robot.publish_results()
         outcome = {
-            "scenario_outcome": "ERROR", "reason": reason,
+            "scenario_outcome": "STOPPED" if isinstance(error, AttemptStopped) else "ERROR", "reason": reason,
             "mission_completion_success": False,
             "terminal_status": "PREEMPTED" if any(result.detail == reason and result.status == "PREEMPTED"
                                                  for result in sim.results) else None,
@@ -176,7 +207,7 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
             node.destroy_node()
     recorder.close(sim, outcome)
     show_outcome(outcome, recorder.directory)
-    if outcome["scenario_outcome"] != "PASS":
+    if outcome["scenario_outcome"] in ("FAIL", "ERROR"):
         show_log_tails(scratch)
     export_diagnostics(scratch, options.output, "runs", recorder.directory.name)
     if stop_error is not None:
@@ -195,15 +226,22 @@ def run(scenario, options):
         executor.add_node(robot)
         executor.add_node(driver)
         publisher = driver.create_publisher(ActionSequenceMsg, f"{namespace}/nav_executor/action_sequence", 10)
-        with visualized(scenario, options, driver, executor, robot) as viewer:
-            if viewer is None:
-                outcome = run_attempt(scenario, robot, executor, publisher, options, viewer)
-            else:
-                outcome = None
-                while viewer.wait_for_attempt(executor):
-                    outcome = run_attempt(scenario, robot, executor, publisher, options, viewer)
-                    viewer.finish(outcome)
-        return {"PASS": 0, "FAIL": 1, "ERROR": 2}[outcome["scenario_outcome"]] if outcome is not None else 0
+        with scenario_graph(scenario, options) as graph:
+            topic, check_graph = graph
+            if topic is not None and scenario.settings.visualization == "rviz":
+                from .planner_runner import receive_snapshot
+
+                receive_snapshot(driver, executor, topic, robot.map, check_graph)
+            with visualized(scenario, options, driver, executor, robot, graph_topic=topic) as viewer:
+                if viewer is None:
+                    outcome = run_attempt(scenario, robot, executor, publisher, options, viewer, graph)
+                else:
+                    outcome = None
+                    while viewer.wait_for_attempt(executor, check_graph):
+                        outcome = run_attempt(scenario, robot, executor, publisher, options, viewer, graph,
+                                              retry=outcome is not None)
+                        viewer.finish(outcome)
+        return {"PASS": 0, "STOPPED": 0, "FAIL": 1, "ERROR": 2}[outcome["scenario_outcome"]] if outcome is not None else 0
     finally:
         executor.shutdown()
         if driver is not None:

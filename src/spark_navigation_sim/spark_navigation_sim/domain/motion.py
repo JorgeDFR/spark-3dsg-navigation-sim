@@ -70,6 +70,7 @@ class Simulation:
         self.held_object: str | None = None
         self.inspected: set[str] = set()
         self.occupied_edge = None
+        self.commit_manipulation = None
 
     def submit(self, plan: Plan) -> None:
         reason = ""
@@ -191,14 +192,19 @@ class Simulation:
             if action.object_id:
                 self.inspected.add(action.object_id)
             self._complete("SUCCESS", "inspection_completed")
-        elif action.kind == "PICK":
+        else:
+            self._complete_manipulation(action, "object_picked" if action.kind == "PICK" else "object_placed")
+
+    def _complete_manipulation(self, action: Action, detail: str) -> None:
+        if self.commit_manipulation is not None:
+            self.commit_manipulation(action)
+        if action.kind == "PICK":
             self.held_object = action.object_id
-            del self.objects[action.object_id]
-            self._complete("SUCCESS", "object_picked")
+            self.objects.pop(action.object_id, None)
         else:
             self.objects[action.object_id] = action.target
             self.held_object = None
-            self._complete("SUCCESS", "object_placed")
+        self._complete("SUCCESS", detail)
 
     def step(self) -> None:
         action = self._begin_step()

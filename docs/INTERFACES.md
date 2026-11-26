@@ -42,15 +42,17 @@ The publisher sends a full `hydra_msgs/msg/DsgUpdate` snapshot on `/hilbert/sim/
 
 ## Read or update the planning graph
 
-For a PDDL scenario, `make run` starts the Neo4j service. Each attempt imports the complete mesh-free Spark-DSG snapshot into Neo4j and creates Heracles `Object` records for editable positions. The publisher logs the topic when it starts and reads the database for every full `hydra_msgs/msg/DsgUpdate`. It uses `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz) and the topic `/hilbert/sim/heracles/graph_<run_id>`. Find the exact topic in the terminal or look up `heracles_topic` and `heracles_run_id` in the attempt’s `run_metadata.json`.
+For a PDDL scenario, `make run` starts the Neo4j service and imports the mesh-free Spark-DSG into a session-scoped graph before execution. The publisher reads Neo4j for each full `hydra_msgs/msg/DsgUpdate` at `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz). RViz reads the same topic the runner uses to supply the planner. Find `/hilbert/sim/heracles/graph_<run_id>` in the terminal or look up `heracles_topic` and `heracles_run_id` in the attempt’s `run_metadata.json`. Retry restores the initial graph on the same topic. The records are removed when the session exits.
 
 By default the runner forwards a single database snapshot to
 `/hilbert/omniplanner_node/dsg_in` and executes one compiled plan. Set
 `replanning: true` in a PDDL scenario to forward graph updates and keep the
 planner running during execution. The runner stops an invalidated plan and
 submits its confirmed progress and current blocked edges. Heracles continues
-to publish graph belief from Neo4j. Simulator actions and route closures change
-simulator state.
+to publish graph belief from Neo4j. The optional manipulation write-back mode
+also reflects successful picks and placements in that stream. A picked object
+is retained in Neo4j under `HOLDS_OBJECT` and omitted from the snapshot until
+placement. [Configure manipulation write-back](SCENARIO_FORMAT.md#choose-how-manipulation-updates-the-graph)
 
 | Use | Topic | Type |
 | --- | --- | --- |
@@ -59,7 +61,7 @@ simulator state.
 | Request a replacement after execution has stopped | `/hilbert/omniplanner_node/replan_request` | `omniplanner_msgs/msg/RegionReplanRequest` |
 | Receive initial and replacement plans | `/hilbert/omniplanner_node/compiled_plan_out` | `robot_executor_msgs/msg/ActionSequenceMsg` |
 
-While an attempt is active, query its object positions from the host:
+While the session is open, query its object positions from the host.
 
 ```bash
 docker compose exec heracles-db bash -c 'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}"'
@@ -78,4 +80,4 @@ SET o.bbox_center = point({
 }), o.center = target;
 ```
 
-Position edits affect published graph belief. To apply a position to both the simulator and the planner at startup, use the scenario override. `make clean` stops Neo4j and discards its temporary data. [Scenario object overrides](SCENARIO_FORMAT.md#set-a-planning-goal)
+Position edits affect published graph belief. To apply a position to both the simulator and the planner at startup, use the scenario override. `make clean` stops Neo4j and discards its temporary data. [Scenario object overrides](SCENARIO_FORMAT.md#set-object-starting-positions)

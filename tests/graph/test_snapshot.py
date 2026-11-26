@@ -55,6 +55,31 @@ def test_snapshot_bindings_and_binary_round_trip(synthetic):
         validate_world_binding(graph, world, "PLACES")
 
 
+@pytest.mark.parametrize("layer_name", [spark_dsg.DsgLayers.PLACES, spark_dsg.DsgLayers.MESH_PLACES])
+def test_placement_uses_the_original_attachment_layer(layer_name):
+    from spark_navigation_sim.io.heracles_manipulation import placement_attachments
+
+    graph = spark_dsg.DynamicSceneGraph()
+    for name in (spark_dsg.DsgLayers.PLACES, spark_dsg.DsgLayers.MESH_PLACES):
+        key = spark_dsg.DsgLayers.name_to_layer_id(name)
+        if not graph.has_layer(name):
+            graph.add_layer(key.layer, key.partition, name)
+    obj = spark_dsg.NodeSymbol("O", 1).value
+    assert graph.add_node(spark_dsg.DsgLayers.OBJECTS, obj, spark_dsg.ObjectNodeAttributes())
+    other_layer = spark_dsg.DsgLayers.MESH_PLACES if layer_name == spark_dsg.DsgLayers.PLACES else spark_dsg.DsgLayers.PLACES
+    source, nearest, other = (spark_dsg.NodeSymbol("p", index).value for index in range(3))
+    for name, node, position in (
+        (layer_name, source, [0, 0, 0]),
+        (layer_name, nearest, [1, 0, 0.5]),
+        (other_layer, other, [1, 0, 0]),
+    ):
+        attrs = spark_dsg.PlaceNodeAttributes()
+        attrs.position = position
+        assert graph.add_node(name, node, attrs)
+    assert graph.insert_edge(source, obj)
+    assert placement_attachments(graph, obj, (1, 0, 0)) == {str(source): str(nearest)}
+
+
 @pytest.mark.parametrize("external", [False, True], ids=["synthetic", "mapping-artifact"])
 def test_late_volatile_subscriber_decodes_actual_hydra_message(synthetic, external, tmp_path):
     path, world = synthetic

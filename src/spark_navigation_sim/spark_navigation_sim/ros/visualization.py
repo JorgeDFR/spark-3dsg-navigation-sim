@@ -21,6 +21,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from ..domain.motion import STEP
 from ..io.diagnostics import export_diagnostics, show_log_tails
+from ..io.graph_io import load_snapshot
 from ..io.scenario_schema import InputError, load_yaml
 from .marker_palette import ACTIVE_PATH, CARRIED_OBJECT, INACTIVE_PATH, PATH_OUTLINE, TASK_TARGET, WORLD_OBJECT
 from .processes import stop
@@ -46,33 +47,45 @@ def point(xyz):
     return Point(x=float(xyz[0]), y=float(xyz[1]), z=float(xyz[2]))
 
 
-def start_scene_visualizer(profile_path, graph_path, graph, frame, namespace, directory, driver, processes, qos):
+def launch_hydra(profile, name, namespace, directory, processes, remaps=()):
+    config_path = directory / f"{name}.yaml"
+    config_path.write_text(yaml.safe_dump(profile, sort_keys=False))
+    with (directory / f"{name}.log").open("w") as log:
+        processes.append(subprocess.Popen([
+            "ros2", "run", "hydra_visualizer", "hydra_visualizer_node",
+            "--config-utilities-file", str(config_path), "--ros-args",
+            "-r", f"__ns:={namespace}", "-r", f"__node:={name}", *remaps,
+        ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            env={**os.environ, "ROS_LOG_DIR": str(directory)}))
+
+
+def start_scene_visualizer(profile_path, graph_path, graph, frame, namespace, directory, driver, processes, qos,
+                           *, graph_topic=None):
     profile = load_yaml(profile_path)
     plugins = profile.get("plugins", {})
     if not isinstance(plugins, dict) or any(not isinstance(plugin, dict) for plugin in plugins.values()):
         raise InputError(f"{profile_path}: plugins must map names to plugin configs")
-    profile["graph"] = {"type": "GraphFromFile", "frame_id": frame, "filepath": str(graph_path.resolve())}
-    config_path = directory / "hydra_visualizer.yaml"
-    config_path.write_text(yaml.safe_dump(profile, sort_keys=False))
 
+    file_source = {"type": "GraphFromFile", "frame_id": frame, "filepath": str(graph_path.resolve())}
     name = "hydra_visualizer"
-    graph_topic = f"{namespace}/{name}/graph"
-    displays = [display("Semantic scene graph", "MarkerArray", graph_topic)]
-    messages = {graph_topic: MarkerArray}
-    if any(plugin.get("type") == "MeshPlugin" for plugin in plugins.values()) and (
-        graph.has_mesh() and graph.mesh.num_faces()
-    ):
+    file_mesh_name = "hydra_scene_mesh" if graph_topic else name
+    mesh_plugins = {key: value for key, value in plugins.items() if value.get("type") == "MeshPlugin"}
+    semantic_topic = f"{namespace}/{name}/graph"
+    displays = [display("Semantic scene graph", "MarkerArray", semantic_topic)]
+    messages = {semantic_topic: MarkerArray}
+    if mesh_plugins and graph.has_mesh() and graph.mesh.num_faces():
         from kimera_pgmo_msgs.msg import Mesh
 
-        mesh_topic = f"{namespace}/{name}/mesh"
-        mesh_display = display("Scene mesh", "Marker", mesh_topic)
-        mesh_display.update({
-            "Class": "kimera_pgmo_rviz/MeshDisplay", "Cull Backfaces": True,
-            "Enable Lighting": True,
-            "Toggle Visibility All": True,
-        })
-        displays.insert(0, mesh_display)
-        messages[mesh_topic] = Mesh
+        for plugin_name in mesh_plugins:
+            mesh_topic = f"{namespace}/{file_mesh_name}/{plugin_name}"
+            mesh_display = display("Scene mesh", "Marker", mesh_topic)
+            mesh_display.update({
+                "Class": "kimera_pgmo_rviz/MeshDisplay", "Cull Backfaces": True,
+                "Enable Lighting": True,
+                "Toggle Visibility All": True,
+            })
+            displays.insert(0, mesh_display)
+            messages[mesh_topic] = Mesh
 
     received = set()
 
@@ -84,14 +97,23 @@ def start_scene_visualizer(profile_path, graph_path, graph, frame, namespace, di
 
     for topic, msg_type in messages.items():
         driver.create_subscription(msg_type, topic, record_message(topic), qos, raw=True)
-    with (directory / "hydra_visualizer.log").open("w") as log:
-        processes.append(subprocess.Popen([
-            "ros2", "run", "hydra_visualizer", "hydra_visualizer_node",
-            "--config-utilities-file", str(config_path), "--ros-args",
-            "-r", f"__ns:={namespace}", "-r", f"__node:={name}",
-        ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-            env={**os.environ, "ROS_LOG_DIR": str(directory)}))
+
+    if graph_topic:
+        profile["graph"] = {"type": "GraphFromRos"}
+        profile["plugins"] = {key: value for key, value in plugins.items() if key not in mesh_plugins}
+        launch_hydra(profile, name, namespace, directory, processes, ("-r", f"~/dsg:={graph_topic}"))
+        if len(messages) > 1:
+            # Keep the capture and its mesh coloring on the independent mesh display.
+            mesh_profile = {**profile, "graph": file_source, "plugins": mesh_plugins, "renderer": {}}
+            launch_hydra(mesh_profile, file_mesh_name, namespace, directory, processes)
+    else:
+        profile["graph"] = file_source
+        launch_hydra(profile, name, namespace, directory, processes)
     return displays, messages.keys(), received
+
+
+class AttemptStopped(RuntimeError):
+    """The user stopped the attempt or closed RViz."""
 
 
 class RunControl:
@@ -126,8 +148,9 @@ class RunControl:
     def is_open(self):
         return self.rviz.poll() is None
 
-    def wait_for_attempt(self, executor):
+    def wait_for_attempt(self, executor, check_graph):
         while self.is_open():
+            check_graph()
             if self.started:
                 self.started = False
                 self.stopped = False
@@ -145,7 +168,7 @@ class RunControl:
     def check_running(self):
         if self.stopped or not self.is_open():
             reason = "simulation_stopped" if self.stopped else "rviz_closed"
-            raise RuntimeError(reason)
+            raise AttemptStopped(reason)
 
 
 class ActionDisplay:
@@ -289,7 +312,7 @@ def start_spot(node, robot, directory, processes, timeout, physics):
 
 
 @contextmanager
-def visualized(scenario, options, driver, executor, robot):
+def visualized(scenario, options, driver, executor, robot, *, graph_topic=None):
     if scenario.settings.visualization == "none":
         yield
         return
@@ -298,7 +321,8 @@ def visualized(scenario, options, driver, executor, robot):
     with TemporaryDirectory(prefix="viewer-") as temporary:
         directory = Path(temporary)
         try:
-            with rviz_session(scenario, options, driver, executor, robot, directory) as control:
+            kwargs = {"graph_topic": graph_topic} if graph_topic else {}
+            with rviz_session(scenario, options, driver, executor, robot, directory, **kwargs) as control:
                 yield control
         except Exception:
             show_log_tails(directory)
@@ -308,7 +332,7 @@ def visualized(scenario, options, driver, executor, robot):
 
 
 @contextmanager
-def rviz_session(scenario, options, driver, executor, robot, directory):
+def rviz_session(scenario, options, driver, executor, robot, directory, *, graph_topic=None):
     processes = []
     try:
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -324,14 +348,10 @@ def rviz_session(scenario, options, driver, executor, robot, directory):
         actions = ActionDisplay(driver, action_topic, robot, control.status)
         robot.action_display = actions
         actions.update()
-        scene_topics = received_scene_topics = ()
-        graph = scenario.graph
-        if graph is None:
-            from ..io.graph_io import load_snapshot
-
-            graph, _ = load_snapshot(scenario.graph_path)
+        graph = scenario.graph if scenario.graph is not None else load_snapshot(scenario.graph_path)[0]
         scene_displays, scene_topics, received_scene_topics = start_scene_visualizer(
             options.hydra_config, scenario.graph_path, graph, robot.map, namespace, directory, driver, processes, qos,
+            graph_topic=graph_topic,
         )
         displays[:0] = scene_displays
         topics.extend(scene_topics)
