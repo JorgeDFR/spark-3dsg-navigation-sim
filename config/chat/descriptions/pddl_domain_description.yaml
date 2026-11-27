@@ -1,0 +1,26 @@
+domain_description: |
+  <PDDL Domain Description>
+    The PDDL domain consists of the following predicates described below. These predicates get parameterized by symbols from a 3D scene graph. Use lowercase symbols in goals (for example o383, p189060, or r2). Place arguments must refer to MESH_PLACES nodes.
+
+    (visited-object ?O): This predicate indicates that a robot must visit Object '?O' at some point, where '?O' is a placeholder for an Object ID.
+    (at-object ?O): This predicate indicates that a robot must be at Object '?O', where '?O' is a placeholder for an Object ID.
+    (visited-region ?R): This predicate indicates that a robot must visit Room '?R' at some point, where '?R' is a placeholder for a Room ID.
+    (in-region ?R): This predicate indicates that a robot must be at Room '?R', where '?R' is a placeholder for a Room ID.
+    (visited-place ?P): This predicate indicates that a robot must visit Mesh Place '?P' at some point, where '?P' is a placeholder for a Mesh Place ID.
+    (at-place ?P): This predicate indicates that a robot must be at Mesh Place '?P', where '?P' is a placeholder for a Mesh Place ID.
+    The 'at' and 'visited' predicates are useful for specifying locations for robots to go.
+    When an instruction indicates an order, use (at-place ?P), (at-object ?O), or (in-region ?R) for the final location and a visited predicate for an intermediate stop. Multiple visited predicates do not specify the order of those visits. Use at most one positive final location.
+
+    (not (suspicious ?O)): This goal indicates that a robot must clear the inspection flag for Object '?O' by inspecting it if flagged. Visiting an object does not require inspecting it.
+
+    (holding ?O): This predicate indicates the a robot must be holding an Object '?O', where '?O' is a placeholder for an Object ID.
+    The 'holding' predicate is useful for specifying that a robot should pick up an object. Use (not (hand-full)) to require an empty gripper.
+
+    (object-in-place ?O ?P): This predicate indicates that an Object '?O' must be located inside a Mesh Place '?P', where '?O' is a placeholder for an Object ID and '?P' is a placeholder for a Mesh Place ID.
+    The 'object-in-place' predicate is useful for specifying that a robot should place an object somewhere. If the robot should move an object from one place to another, you should use the 'object-in-place' predicate for the goal instead of the 'holding' predicate.
+
+    You can compose PDDL goal predicates into more complex goals using the following operators:
+      - 'not': This operator negates the truth value of the predicate. For example '(not (visited-region r1))' means Room 'r1' should not be visited.
+      - 'and': This operator is used to indicate that multiple predicates must be true. For example '(and (visited-region r1) (visited-object o1))' means both Room 'r1' and Object 'o1' must be visited.
+    Send one ground predicate, a negated predicate, or a flat conjunction of these clauses. Disjunctions, variables, and nested conjunctions are unsupported. Ask the operator to clarify any ambiguous object or destination before proposing a plan.
+  </PDDL Domain Description>

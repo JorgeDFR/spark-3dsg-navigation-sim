@@ -1,138 +1,130 @@
 # SPDX-License-Identifier: Apache-2.0 OR GPL-3.0-only
-"""Publish the attempt's scene graph from Neo4j using Heracles object records."""
+"""Publish a local Spark-DSG snapshot with current Heracles object state."""
 
 import argparse
 import os
-from math import isfinite
+import socket
+from math import cos, isfinite, sin
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import rclpy
 import spark_dsg
-from heracles.graph_interface import obj_to_dict
-from heracles.query_interface import Neo4jWrapper
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.time import Time
 from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
 
 from spark_navigation_sim.io.graph_io import load_snapshot, object_symbol
+from spark_navigation_sim.io.heracles_scene import CLEAR_SCENE, LAYERS, POSE, database, point_map, replace_scene
 from spark_navigation_sim.io.scenario_schema import load_yaml, xyz
 from spark_navigation_sim.ros.graph_publisher_node import SnapshotPublisher
 
-IMPORT_OBJECTS = """
-MATCH (g:SimulationGraph {runId: $run_id})
-UNWIND $objects AS entry
-MERGE (g)-[:HAS_OBJECT]->(o:Object {nodeId: entry.nodeId})
-SET o.nodeSymbol = entry.nodeSymbol,
-    o.center = point({x: entry.pos_x, y: entry.pos_y, z: entry.pos_z}),
-    o.bbox_center = point({x: entry.bbox_x, y: entry.bbox_y, z: entry.bbox_z}),
-    o.bbox_dim = point({x: entry.bbox_l, y: entry.bbox_w, z: entry.bbox_h}),
-    o.class = entry.class, o.name = entry.name
-"""
-
-MOVE_OBJECTS = """
-MATCH (:SimulationGraph {runId: $run_id})-[:HAS_OBJECT]->(o:Object)
-UNWIND $moves AS move
-WITH o, move WHERE o.nodeSymbol = move.symbol
-SET o.bbox_center = point({
-    x: o.bbox_center.x + (move.x - o.center.x),
-    y: o.bbox_center.y + (move.y - o.center.y),
-    z: o.bbox_center.z + (move.z - o.center.z)
-}), o.center = point({x: move.x, y: move.y, z: move.z})
-RETURN count(o) AS moved
-"""
-
-READ_GRAPH = """
-MATCH (g:SimulationGraph {runId: $run_id})
-OPTIONAL MATCH (g)-[state:HAS_OBJECT|HOLDS_OBJECT]->(o:Object)
-RETURN g.snapshot AS snapshot,
-       collect(o {.nodeId, .center, .bbox_center, .attachmentSources, .attachmentTargets,
-                  held: type(state) = 'HOLDS_OBJECT'}) AS objects
-"""
-
-DELETE_OBJECTS = """
-MATCH (:SimulationGraph {runId: $run_id})-[:HAS_OBJECT|HOLDS_OBJECT]->(o:Object)
-DETACH DELETE o
+READ_OBJECTS = """
+MATCH (o:Object)
+OPTIONAL MATCH (p:Place|MeshPlace)-[:CONTAINS]->(o)
+RETURN o.nodeSymbol AS symbol, o.center AS center, o.bbox_center AS bbox,
+       collect(DISTINCT p.nodeSymbol) AS parents,
+       EXISTS { MATCH (:Robot)-[:HOLDS]->(o) } AS held
 """
 
 
-def initialize(db, run_id, graph, overrides):
-    objects = []
-    if graph.has_layer(spark_dsg.DsgLayers.OBJECTS):
-        layer = graph.get_layer(spark_dsg.DsgLayers.OBJECTS)
-        labels = graph.get_labelspace(spark_dsg.DsgLayers.OBJECTS)
-        categories = labels.labels_to_names if labels else {}
-        nodes = list(layer.nodes)
-        names = {str(label): categories.get(label, str(label))
-                 for label in {node.attributes.semantic_label for node in nodes}}
-        objects = [dict(obj_to_dict(names, node), nodeId=str(node.id.value)) for node in nodes]
+def symbol_id(symbol):
+    return spark_dsg.NodeSymbol(symbol[0], int(symbol[1:])).value
 
-    known = {obj["nodeSymbol"] for obj in objects}
-    moves = []
+
+def initial_snapshot(graph, overrides):
     for name, value in overrides.items():
-        symbol = object_symbol(name).str(True)
-        if symbol not in known:
+        node_id = object_symbol(name).value
+        node = graph.get_layer("OBJECTS").find_node(node_id) if graph.has_layer("OBJECTS") else None
+        if node is None:
             raise ValueError(f"initial_state.objects: {name} is absent from the DSG OBJECTS layer")
-        x, y, z = xyz(value, name)
-        moves.append({"symbol": symbol, "x": x, "y": y, "z": z})
-
-    # Keep the layers and attributes outside Heracles' object schema intact.
-    snapshot = bytearray(graph.to_binary(False))
-
-    def import_graph(tx):
-        tx.run("MERGE (g:SimulationGraph {runId: $run_id}) SET g.snapshot = $snapshot",
-               run_id=run_id, snapshot=snapshot).consume()
-        tx.run(DELETE_OBJECTS, run_id=run_id).consume()
-        tx.run(IMPORT_OBJECTS, run_id=run_id, objects=objects).consume()
-        if moves and tx.run(MOVE_OBJECTS, run_id=run_id, moves=moves).single()["moved"] != len(moves):
-            raise RuntimeError("Heracles did not apply all initial object positions")
-
-    with db.driver.session(database=db.db_name) as session:
-        session.execute_write(import_graph)
+        attrs = node.attributes
+        position = xyz(value, name)
+        box = attrs.bounding_box
+        if box.is_valid():
+            box.world_P_center = [float(c + p - q) for c, p, q in zip(box.world_P_center, position, attrs.position)]
+        attrs.position = list(position)
+    return graph.to_binary(False)
 
 
-def read_graph(db, run_id):
-    records, _, _ = db.execute(READ_GRAPH, run_id=run_id)
-    if len(records) != 1:
-        raise RuntimeError(f"Expected one Heracles scene graph for {run_id}, found {len(records)}")
-    record = records[0]
-    graph = spark_dsg.DynamicSceneGraph.from_binary(bytes(record["snapshot"]))
-    if record["objects"]:
-        layer = graph.get_layer(spark_dsg.DsgLayers.OBJECTS)
-        for obj in record["objects"]:
-            node_id = int(obj["nodeId"])
-            if obj["held"]:
-                graph.remove_node(node_id)
+def read_graph(db, snapshot):
+    graph = spark_dsg.DynamicSceneGraph.from_binary(snapshot)
+    records, _, _ = db.execute_query(READ_OBJECTS, database_="neo4j")
+    if not graph.has_layer("OBJECTS"):
+        return graph
+    objects = graph.get_layer("OBJECTS")
+    places = [graph.get_layer(name) for name in ("PLACES", "MESH_PLACES") if graph.has_layer(name)]
+    for row in records:
+        node_id = symbol_id(row["symbol"])
+        node = objects.find_node(node_id)
+        if node is None:
+            continue
+        if row["held"]:
+            graph.remove_node(node_id)
+            continue
+        attrs = node.attributes
+        if row["center"] is not None:
+            attrs.position = list(row["center"])
+        if row["bbox"] is not None and attrs.bounding_box.is_valid():
+            attrs.bounding_box.world_P_center = list(row["bbox"])
+        desired = {symbol_id(parent) for parent in row["parents"]}
+        parents = set(node.parents())
+        allowed = {parent for parent in parents if any(layer.find_node(parent) is not None for layer in places)}
+        for target in sorted(desired - allowed):
+            layer = next((layer for layer in places if layer.find_node(target) is not None), None)
+            if layer is None:
                 continue
-            node = layer.get_node(node_id)
-            attrs = node.attributes
-            attrs.position = list(obj["center"])
-            if attrs.bounding_box.is_valid():
-                attrs.bounding_box.world_P_center = list(obj["bbox_center"])
-            attachments = dict(zip(map(int, obj["attachmentSources"] or ()),
-                                   map(int, obj["attachmentTargets"] or ()), strict=True))
-            for source, target in attachments.items():
-                if not graph.has_edge(node_id, target):
-                    edge = graph.get_edge(node_id, source)
-                    if not graph.insert_edge(target, node_id, edge.info):
-                        raise RuntimeError(f"Could not attach object {node_id} to place {target}")
-            for source in attachments.keys() - attachments.values():
-                graph.remove_edge(node_id, source)
+            source = next((parent for parent in sorted(allowed) if layer.find_node(parent) is not None), None)
+            info = graph.get_edge(node_id, source).info if source is not None else spark_dsg.EdgeAttributes()
+            if not graph.insert_edge(target, node_id, info):
+                raise RuntimeError(f"Could not attach object {row['symbol']} to {target}")
+        for source in allowed - desired:
+            graph.remove_edge(node_id, source)
     return graph
 
 
-def publish(db, run_id, frame, topic, frequency, reset_graph):
+def publish(db, snapshot, robot, frame, topic, frequency, reset_graph, *, chat=False):
     node = Node("heracles_publisher", namespace=topic.rsplit("/", 1)[0])
     try:
         publisher = SnapshotPublisher(node, topic, frame)
 
+        transforms = Buffer()
+        listener = TransformListener(transforms, node)
+        last_pose = None
+
         def update():
-            graph = read_graph(db, run_id)
-            publisher.publish(graph.to_binary(False))
+            nonlocal last_pose
+            try:
+                transform = transforms.lookup_transform(frame, f"{robot}/base_link", Time()).transform
+            except TransformException:
+                transform = None
+            if transform is not None:
+                t, q = transform.translation, transform.rotation
+                pose = (t.x, t.y, t.z, q.x, q.y, q.z, q.w)
+                if pose != last_pose:
+                    db.execute_query(POSE, database_="neo4j", name=robot, position=point_map(pose[:3]),
+                                     qx=q.x, qy=q.y, qz=q.z, qw=q.w)
+                    last_pose = pose
+            publisher.publish(read_graph(db, snapshot).to_binary(False))
+
+        def refresh(_request, response):
+            try:
+                update()
+                response.success = True
+                response.message = str(publisher.message.sequence_number)
+            except Exception as error:
+                response.message = str(error)
+                node.get_logger().error(f"Heracles refresh failed: {error}")
+            return response
 
         def reset(_request, response):
+            nonlocal last_pose
             try:
                 reset_graph()
-                update()
+                last_pose = None
+                publisher.publish(snapshot)
                 response.success = True
                 response.message = str(publisher.message.sequence_number)
             except Exception as error:
@@ -152,9 +144,11 @@ def publish(db, run_id, frame, topic, frequency, reset_graph):
 
         update()
         node.create_service(Trigger, f"{topic}/reset", reset)
+        if chat:
+            node.create_service(Trigger, f"{topic}/refresh", refresh)
         node.create_timer(1.0 / frequency, update)
         node.create_timer(0.1, publish_to_new_subscribers)
-        print(f"Publishing Heracles graph {run_id} on {topic} at {frequency:g} Hz", flush=True)
+        print(f"Publishing Heracles graph on {topic} at {frequency:g} Hz", flush=True)
         rclpy.spin(node)
     finally:
         node.destroy_node()
@@ -164,9 +158,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", type=Path)
     parser.add_argument("checksum")
-    parser.add_argument("run_id")
+    parser.add_argument("robot")
+    parser.add_argument("start_z", type=float)
     parser.add_argument("frame")
     parser.add_argument("topic")
+    parser.add_argument("--chat", action="store_true")
     args = parser.parse_args()
     try:
         frequency = float(os.environ.get("HERACLES_PUBLISH_HZ", "1"))
@@ -180,21 +176,37 @@ def main():
     graph, checksum = load_snapshot(Path(scenario["dsg"]))
     if checksum != args.checksum:
         raise RuntimeError("DSG changed between scenario validation and Heracles import")
-    auth = (os.environ["HERACLES_NEO4J_USERNAME"], os.environ["HERACLES_NEO4J_PASSWORD"])
+    snapshot = initial_snapshot(graph, scenario["initial_state"].get("objects", {}))
+    start = scenario["initial_state"]["robot_pose"]
+    pose = {"name": args.robot, "position": {"x": start["x"], "y": start["y"], "z": args.start_z},
+            "qx": 0.0, "qy": 0.0, "qz": sin(start["yaw"] / 2), "qw": cos(start["yaw"] / 2)}
+    # All simulator services use host networking. Claim the loopback Bolt port for
+    # this session even when callers choose different output directories or ROS domains.
+    port = urlsplit(os.environ["HERACLES_NEO4J_URI"]).port or 7687
     rclpy.init(args=[])
     try:
-        with Neo4jWrapper(os.environ["HERACLES_NEO4J_URI"], auth) as db:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as lock, database() as db:
             try:
-                def reset_graph():
-                    initialize(db, args.run_id, graph, scenario["initial_state"].get("objects", {}))
+                lock.bind(f"\0spark-heracles-{port}")
+            except OSError as error:
+                raise RuntimeError(f"Could not claim the dedicated simulator Bolt port {port}: {error}") from error
+            if os.getenv("HERACLES_TEMPORARY_SIDECAR") != "1":
+                rows, _, _ = db.execute_query("MATCH (n) RETURN n LIMIT 1", database_="neo4j")
+                if rows:
+                    raise RuntimeError("Refusing to overwrite a nonempty Neo4j database outside the simulator sidecar")
+            for label, _ in LAYERS.values():
+                db.execute_query(f"CREATE INDEX IF NOT EXISTS FOR (n:{label}) ON (n.nodeSymbol)",
+                                 database_="neo4j")
+            db.execute_query("CREATE INDEX IF NOT EXISTS FOR (n:Robot) ON (n.name)", database_="neo4j")
 
+            def reset_graph():
+                replace_scene(db, spark_dsg.DynamicSceneGraph.from_binary(snapshot), pose)
+
+            try:
                 reset_graph()
-                publish(db, args.run_id, args.frame, args.topic, frequency, reset_graph)
+                publish(db, snapshot, args.robot, args.frame, args.topic, frequency, reset_graph, chat=args.chat)
             finally:
-                db.execute("MATCH (g:SimulationGraph {runId: $run_id}) "
-                           "OPTIONAL MATCH (g)-[:HAS_OBJECT|HOLDS_OBJECT]->(o:Object) "
-                           "DETACH DELETE o WITH DISTINCT g DETACH DELETE g",
-                           run_id=args.run_id)
+                db.execute_query(CLEAR_SCENE, database_="neo4j")
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:

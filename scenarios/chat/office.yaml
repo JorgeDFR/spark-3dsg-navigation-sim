@@ -1,0 +1,10 @@
+schema_version: 1
+scenario_id: chat_office
+dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+world: ../../data/worlds/office.yaml
+initial_state:
+  robot_pose:
+    x: 20.023242950439453
+    y: 28.17534828186035
+    yaw: -0.24199615136658778
+max_duration_s: 120

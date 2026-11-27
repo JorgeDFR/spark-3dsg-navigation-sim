@@ -224,6 +224,25 @@ RUN PYTHONPATH=/opt/heracles:/opt/heracles-python:$PYTHONPATH \
     bash /usr/local/bin/spark-ros-entrypoint python3 -c 'from heracles.graph_interface import obj_to_dict; from heracles.query_interface import Neo4jWrapper'
 COPY --link . ${SIM_ROOT}
 
+FROM vcs-tools AS chat-source
+COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
+COPY dependencies/locks/chat.lock.repos /tmp/chat.lock.repos
+RUN bash /tmp/bootstrap_dependencies.sh /chat-src /tmp/chat.lock.repos
+
+# Optional chat image. The simulator and its planner keep their existing Python environment.
+FROM core AS chat
+USER root
+COPY dependencies/chat.requirements.txt /tmp/chat.requirements.txt
+# Keep the inherited planner site-packages out of chat dependency resolution.
+RUN env -u PYTHONPATH python3 -m venv --system-site-packages /opt/chat-env \
+    && env -u PYTHONPATH /opt/chat-env/bin/python -m pip install \
+         --no-cache-dir --only-binary=:all: -r /tmp/chat.requirements.txt
+COPY --from=chat-source /chat-src/heracles_agents/src /opt/heracles-agents/src
+COPY --from=chat-source /chat-src/heracles_agents/LICENSE /opt/heracles-agents/LICENSE
+USER spark
+RUN PYTHONPATH=/opt/heracles-agents/src:/opt/heracles:/opt/heracles-python:/opt/spark_graph_ws/install/lib/python3.12/site-packages \
+    /opt/chat-env/bin/python -m pytest -p no:cacheprovider -q tests/chat/test_simulator_chat.py
+
 FROM physics-dependencies AS full
 COPY --link --from=app-builder /opt/spark_nav_ws/install /opt/spark_nav_ws/install
 COPY --link --from=panel-builder /opt/spark_rviz_ready_ws/install /opt/spark_rviz_ready_ws/install

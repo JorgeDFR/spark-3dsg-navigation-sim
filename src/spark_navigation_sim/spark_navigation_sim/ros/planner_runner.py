@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import spark_dsg
 from hydra_msgs.msg import DsgUpdate
 from omniplanner_msgs.msg import PddlGoalMsg, RegionPlanStatus, RegionReplanRequest
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -17,6 +18,7 @@ from ros_system_monitor_msgs.msg import NodeInfoMsg
 from std_srvs.srv import Trigger
 
 from ..domain.motion import STEP
+from ..io.graph_io import object_symbol
 from .graph_publisher_node import SnapshotPublisher
 from .plan_output import show_planning, show_timing
 from .processes import stop
@@ -27,7 +29,7 @@ PLAN_TOPIC = f"{PREFIX}/compiled_plan_out"
 
 
 @contextmanager
-def heracles_session(scenario, directory, check_running, *, logs):
+def heracles_session(scenario, directory, check_running, *, logs, chat=False):
     run_id = uuid4().hex
     topic = f"/{scenario.world.robot.name}/sim/heracles/graph_{run_id}"
     log_path = logs / "heracles.log"
@@ -41,7 +43,8 @@ def heracles_session(scenario, directory, check_running, *, logs):
         process = subprocess.Popen([
             sys.executable, str(Path("scripts/python/heracles_publisher.py").resolve()),
             str(directory / "resolved_scenario.yaml"), scenario.graph_checksum,
-            run_id, scenario.world.frame, topic,
+            scenario.world.robot.name, str(scenario.world.elevation(scenario.world.robot.initial)),
+            scenario.world.frame, topic, *(["--chat"] if chat else []),
         ], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=logs.parent)
 
     def check_publisher():
@@ -79,13 +82,17 @@ def receive_snapshot(driver, executor, topic, frame, check_running, *, minimum_s
 
 
 def reset_heracles(driver, executor, topic, frame, check_running):
-    client = driver.create_client(Trigger, f"{topic}/reset")
+    return sync_heracles(driver, executor, topic, frame, check_running, "reset")
+
+
+def sync_heracles(driver, executor, topic, frame, check_running, operation):
+    client = driver.create_client(Trigger, f"{topic}/{operation}")
     deadline = time.monotonic() + 45
 
     def wait():
         check_running()
         if time.monotonic() >= deadline:
-            raise RuntimeError("Timed out resetting the Heracles graph")
+            raise RuntimeError(f"Timed out during Heracles graph {operation}")
         executor.spin_once(timeout_sec=STEP)
 
     try:
@@ -96,23 +103,45 @@ def reset_heracles(driver, executor, topic, frame, check_running):
             wait()
         result = response.result()
         if not result.success:
-            raise RuntimeError(f"Heracles reset failed: {result.message}")
-        receive_snapshot(driver, executor, topic, frame, check_running, minimum_sequence=int(result.message))
+            raise RuntimeError(f"Heracles {operation} failed: {result.message}")
+        return receive_snapshot(driver, executor, topic, frame, check_running, minimum_sequence=int(result.message))
     finally:
         driver.destroy_client(client)
 
 
+def planner_snapshot(updated, previous, held_object):
+    if held_object is None:
+        return updated
+
+    # The live scene omits carried objects. OmniPlanner still looks up the
+    # held goal symbol while grounding a replacement plan.
+    node_id = object_symbol(held_object).value
+    graph = spark_dsg.DynamicSceneGraph.from_binary(updated)
+    if graph.find_node(node_id) is not None:
+        return updated
+    old_graph = spark_dsg.DynamicSceneGraph.from_binary(previous)
+    old_node = old_graph.get_node(node_id)
+    if not graph.add_node("OBJECTS", node_id, old_node.attributes):
+        raise RuntimeError(f"Could not retain held object {held_object} for OmniPlanner")
+    return graph.to_binary(False)
+
+
 @contextmanager
-def planner_session(scenario, driver, executor, recorder, check_running, graph_topic):
+def planner_session(scenario, driver, executor, recorder, check_running, graph_topic, *, chat=False, held_object=None):
     scratch = recorder.scratch
     logs = scratch / "logs"
     frame = scenario.world.frame
     payload = receive_snapshot(driver, executor, graph_topic, frame, check_running)
-    repair = scenario.data.get("replanning", False)
+    source_payload = payload
+    repair = chat or scenario.data.get("replanning", False)
     ready, plans, statuses = [], [], []
     goals = driver.create_publisher(PddlGoalMsg, f"{PREFIX}/visit_objects_pddl/pddl_goal", 10)
     snapshots = SnapshotPublisher(driver, f"{PREFIX}/dsg_in", frame)
-    driver.create_subscription(NodeInfoMsg, f"{PREFIX}/node_status", ready.append, 10)
+
+    def heartbeat(msg):
+        ready[:] = [msg]
+
+    driver.create_subscription(NodeInfoMsg, f"{PREFIX}/node_status", heartbeat, 10)
     driver.create_subscription(ActionSequenceMsg, PLAN_TOPIC, plans.append, 10)
     requests = None
     if repair:
@@ -120,11 +149,13 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
         driver.create_subscription(RegionPlanStatus, f"{PREFIX}/region_plan_status", statuses.append, 10)
 
         def forward(msg):
-            nonlocal payload
+            nonlocal payload, source_payload
             if msg.full_update and msg.header.frame_id == frame and msg.layer_contents:
                 updated = bytes(msg.layer_contents)
-                if updated != payload:
-                    payload = updated
+                if updated != source_payload:
+                    source_payload = updated
+                    carried = held_object() if held_object is not None else None
+                    payload = planner_snapshot(updated, payload, carried)
                     snapshots.publish(payload)
 
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -151,7 +182,8 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
 
     def send(publisher, message, reason=None):
         nonlocal log_offset, started
-        show_planning(reason)
+        if not chat:
+            show_planning(reason)
         log_offset = log_path.stat().st_size
         started = time.monotonic()
         publisher.publish(message)
@@ -166,7 +198,11 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
                                 log.read(), re.MULTILINE)
         solver = float(values[-1]) if values else None
         recorder.record_planning(plan_id, status, total, solver)
-        show_timing(total, solver, status)
+        if not chat:
+            show_timing(total, solver, status)
+
+    def request_goal(goal):
+        send(goals, PddlGoalMsg(robot_id=scenario.world.robot.name, pddl_goal=goal))
 
     log_offset = 0
     started = None
@@ -177,9 +213,10 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
                    and ready[-1].status == NodeInfoMsg.NOMINAL and "Ready to plan" in ready[-1].notes
                    and (requests is None or requests.get_subscription_count()),
                    20, "snapshot and goal subscription discovery")
-        timer.cancel()
-        send(goals, PddlGoalMsg(robot_id=scenario.world.robot.name, pddl_goal=scenario.goal))
-        yield plans, statuses, requests, wait_until, send, report_timing
+        if not chat:
+            timer.cancel()
+            request_goal(scenario.goal)
+        yield plans, statuses, requests, wait_until, send, report_timing, request_goal
     finally:
         try:
             if started is not None:
@@ -198,7 +235,7 @@ def validate_plan(plan, robot):
 
 def compile_plan(scenario, driver, executor, recorder, check_running, graph_topic):
     with planner_session(scenario, driver, executor, recorder, check_running, graph_topic) as session:
-        plans, _, _, wait_until, _, report_timing = session
+        plans, _, _, wait_until, _, report_timing, _ = session
         wait_until(lambda: plans, 80, "plan compilation")
         plan = plans[0]
         report_timing(plan.plan_id, "planned" if plan.actions else "empty plan")

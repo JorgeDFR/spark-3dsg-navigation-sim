@@ -35,6 +35,11 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
     object_id = spark_dsg.NodeSymbol("O", 158)
     frame = scenario.world.frame
 
+    auth = (os.environ["HERACLES_NEO4J_USERNAME"], os.environ["HERACLES_NEO4J_PASSWORD"])
+    assert os.environ.get("HERACLES_TEMPORARY_SIDECAR") == "1"
+    with GraphDatabase.driver(os.environ["HERACLES_NEO4J_URI"], auth=auth) as db:
+        db.execute_query("CREATE (:Object {nodeSymbol: 'STALE_TEST_OBJECT'})", database_="neo4j")
+
     rclpy.init(args=[])
     node = Node("inspect_heracles_snapshot")
     executor = SingleThreadedExecutor()
@@ -92,18 +97,26 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
                     subprocess.run(["ros2", *command], stdout=report, check=True, timeout=15)
             assert f"{topic} [hydra_msgs/msg/DsgUpdate]" in (tmp_path / "topic-list.txt").read_text()
 
-            auth = (os.environ["HERACLES_NEO4J_USERNAME"], os.environ["HERACLES_NEO4J_PASSWORD"])
             new_x = float(original[0] + 0.3)
             with GraphDatabase.driver(os.environ["HERACLES_NEO4J_URI"], auth=auth) as db:
+                stale, _, _ = db.execute_query("MATCH (o:Object {nodeSymbol: 'STALE_TEST_OBJECT'}) RETURN o")
+                assert not stale
+                labels, _, _ = db.execute_query("MATCH (n) RETURN DISTINCT labels(n)[0] AS label")
+                assert {row["label"] for row in labels} == {"Object", "Place", "MeshPlace", "Room", "Building", "Robot"}
+                info, _, _ = db.execute_query("""
+                    MATCH (p:Place)-[:CONTAINS]->(o:Object {nodeSymbol: $symbol})
+                    RETURN p.nodeSymbol AS parent, keys(o) AS properties
+                """, symbol=object_id.str(True))
+                assert info and "nodeId" not in info[0]["properties"]
                 records, _, _ = db.execute_query(
                     """
-                    MATCH (:SimulationGraph {runId: $run_id})-[:HAS_OBJECT]->(o:Object {nodeSymbol: $symbol})
+                    MATCH (o:Object {nodeSymbol: $symbol})
                     SET o.bbox_center = point({
                         x: o.bbox_center.x + ($x - o.center.x), y: o.bbox_center.y, z: o.bbox_center.z
                     }), o.center = point({x: $x, y: o.center.y, z: o.center.z})
                     RETURN count(o) AS moved
                     """,
-                    run_id=topic.rsplit("graph_", 1)[-1], symbol=object_id.str(True), x=new_x,
+                    symbol=object_id.str(True), x=new_x,
                 )
                 assert records[0]["moved"] == 1
 
@@ -116,17 +129,22 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
             original_box = initial.get_node(object_id.value).attributes.bounding_box.world_P_center
             assert attrs.bounding_box.world_P_center == pytest.approx([original_box[0] + 0.3, *original_box[1:]])
 
-            run_id = topic.rsplit("graph_", 1)[-1]
             original_parent, = initial.get_node(object_id.value).parents()
             place_layer = initial.get_layer(spark_dsg.DsgLayers.PLACES)
             target_parent = max(place_layer.nodes, key=lambda place: abs(place.attributes.position[0] - original[0]))
             target = tuple(map(float, target_parent.attributes.position))
-            with manipulation_writer(scenario.graph, run_id) as write:
+            with manipulation_writer(scenario.graph, scenario.world.robot.name) as write:
                 write(Action("PICK", object_id="o158"))
                 picked_sequence, picked = receive_after(
                     updated_sequence, lambda graph: graph.find_node(object_id.value) is None,
                 )
                 assert not picked.has_edge(original_parent, object_id.value)
+                with GraphDatabase.driver(os.environ["HERACLES_NEO4J_URI"], auth=auth) as db:
+                    held, _, _ = db.execute_query("""
+                        MATCH (r:Robot)-[:HOLDS]->(o:Object {nodeSymbol: $symbol})
+                        RETURN r.name AS robot, EXISTS { MATCH ()-[:CONTAINS]->(o) } AS attached
+                    """, symbol=object_id.str(True))
+                    assert dict(held[0]) == {"robot": scenario.world.robot.name, "attached": False}
                 write(Action("PLACE", object_id="o158", target=target))
                 placed_sequence, placed = receive_after(
                     picked_sequence, lambda graph: graph.find_node(object_id.value) is not None,

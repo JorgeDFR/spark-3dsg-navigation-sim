@@ -179,14 +179,27 @@ class ActionDisplay:
         self.plan = None
         self.status = status
         self.active_kind = None
+        self.preview = False
+        self.highlights = {}
 
     def reset(self):
+        self.preview = False
         self.plan = None
         self.active_kind = None
         self.update()
 
+    def show_preview(self, plan):
+        self.preview = True
+        self.plan = plan
+        self.update()
+
+    def highlight(self, boxes):
+        self.highlights = boxes
+        self.update()
+
     def update(self, plan=None):
         if plan is not None:
+            self.preview = False
             self.plan = plan
         sim = self.robot.sim
         frame = sim.world.frame
@@ -202,6 +215,14 @@ class ActionDisplay:
         markers[0].header.frame_id = frame
         if self.plan is not None:
             for index, action in enumerate(self.plan.actions):
+                if self.preview and action.kind in TASK_TARGET:
+                    target = marker(frame, "planned task targets", index, Marker.TEXT_VIEW_FACING,
+                                    TASK_TARGET[action.kind])
+                    x, y, z = action.target
+                    target.pose.position = point((x, y, z + 0.3))
+                    target.scale.z = 0.22
+                    target.text = f"{index + 1}. {action.kind} {action.object_id}"
+                    markers.append(target)
                 if action.kind != "FOLLOW" or not action.points:
                     continue
                 current = action is active
@@ -243,6 +264,20 @@ class ActionDisplay:
                 box.points = [point(corners[index]) for i in range(8) for mask in (1, 2, 4) if not i & mask
                               for index in (i, i | mask)]
                 markers.append(box)
+        for index, (symbol, segments) in enumerate(self.highlights.items()):
+            highlight = marker(frame, "scene object highlights", index, Marker.LINE_LIST, ACTIVE_PATH)
+            highlight.scale.x = 0.035
+            highlight.points = [point(xyz) for xyz in segments]
+            markers.append(highlight)
+            label = marker(frame, "scene object labels", index, Marker.TEXT_VIEW_FACING, ACTIVE_PATH)
+            label.scale.z = 0.20
+            label.pose.position = point((
+                sum(p[0] for p in segments) / len(segments),
+                sum(p[1] for p in segments) / len(segments),
+                max(p[2] for p in segments) + 0.12,
+            ))
+            label.text = symbol
+            markers.append(label)
         self.publisher.publish(MarkerArray(markers=markers))
 
 
@@ -312,7 +347,7 @@ def start_spot(node, robot, directory, processes, timeout, physics):
 
 
 @contextmanager
-def visualized(scenario, options, driver, executor, robot, *, graph_topic=None):
+def visualized(scenario, options, driver, executor, robot, *, graph_topic=None, chat=False):
     if scenario.settings.visualization == "none":
         yield
         return
@@ -322,6 +357,8 @@ def visualized(scenario, options, driver, executor, robot, *, graph_topic=None):
         directory = Path(temporary)
         try:
             kwargs = {"graph_topic": graph_topic} if graph_topic else {}
+            if chat:
+                kwargs["chat"] = True
             with rviz_session(scenario, options, driver, executor, robot, directory, **kwargs) as control:
                 yield control
         except Exception:
@@ -332,7 +369,7 @@ def visualized(scenario, options, driver, executor, robot, *, graph_topic=None):
 
 
 @contextmanager
-def rviz_session(scenario, options, driver, executor, robot, directory, *, graph_topic=None):
+def rviz_session(scenario, options, driver, executor, robot, directory, *, graph_topic=None, chat=False):
     processes = []
     try:
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -406,9 +443,13 @@ def rviz_session(scenario, options, driver, executor, robot, directory, *, graph
                 pending = missing + ([] if control.ready else ["RViz update loop"])
                 raise RuntimeError(f"visualization startup timed out waiting for {', '.join(pending)}")
             executor.spin_once(timeout_sec=STEP)
-        print("RViz ready. Use Start simulation in the Simulation panel.", flush=True)
-        control.state = "idle"
-        control.status.publish(String(data="Ready to start"))
+        if chat:
+            control.state = "chat"
+            control.status.publish(String(data="Waiting for chat"))
+        else:
+            print("RViz ready. Use Start simulation in the Simulation panel.", flush=True)
+            control.state = "idle"
+            control.status.publish(String(data="Ready to start"))
         yield control
     finally:
         robot.action_display = None

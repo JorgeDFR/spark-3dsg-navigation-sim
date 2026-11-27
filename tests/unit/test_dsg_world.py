@@ -54,8 +54,8 @@ def test_generate_rejects_non_dsg_json(tmp_path):
 
 
 @pytest.mark.parametrize(("name", "statuses", "reason", "min_distance"), [
-    ("corridor_checkpoints", ("SUCCESS",) * 7, "waypoints_reached", 11),
-    ("corridor_closure", ("SUCCESS",) * 4 + ("FAILED",) + ("PREEMPTED",) * 2, "blocked_path", 6),
+    ("corridor_checkpoints", ("SUCCESS",) * 6, "waypoints_reached", 9),
+    ("corridor_closure", ("SUCCESS",) * 4 + ("FAILED", "PREEMPTED"), "blocked_path", 6),
     ("inspect_and_relocate", ("SUCCESS",) * 12, "inspection_completed", 9.5),
 ])
 def test_bundled_validation_missions(name, statuses, reason, min_distance):
@@ -91,7 +91,7 @@ def test_scenario_can_generate_world_at_load_time(tmp_path):
     scenario.write_text(
         "schema_version: 1\nscenario_id: generated\nmax_duration_s: 12\ngenerate_world: true\n"
         "initial_state:\n  robot_pose: {x: 1, y: 0, yaw: 1}\n"
-        f"dsg: {ROOT / 'data/scenes/scene_graph.json'}\n"
+        f"dsg: {ROOT / 'tests/fixtures/scenes/scene_graph.json'}\n"
         f"actions: {ROOT / 'tests/fixtures/actions/follow_route.yaml'}\n"
     )
     world = load_scenario(scenario).world

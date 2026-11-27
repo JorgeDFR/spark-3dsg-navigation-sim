@@ -262,7 +262,7 @@ def load_events(data, world: World, max_ticks: int) -> tuple[ObstacleEvent, ...]
     return tuple(events)
 
 
-def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario:
+def load_scenario(path: Path, *, visualization=None, simulator=None, chat=False) -> Scenario:
     data = load_yaml(path)
     fields(data, "schema_version scenario_id max_duration_s dsg initial_state",
            "visualization simulator world generate_world seed actions pddl_goal events expected replanning manipulation_graph")
@@ -283,7 +283,7 @@ def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario
             raise InputError(f"{key}: expected a file path")
         return (path.parent / value).resolve()
 
-    if ("actions" in data) == ("pddl_goal" in data):
+    if not chat and ("actions" in data) == ("pddl_goal" in data):
         raise InputError("specify exactly one of actions or pddl_goal")
     declared = RunSettings(
         choice(data.get("visualization", "rviz"), "visualization", VISUALIZATIONS),
@@ -293,7 +293,11 @@ def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario
         declared.visualization if visualization is None else choice(visualization, "visualization", VISUALIZATIONS),
         declared.simulator if simulator is None else choice(simulator, "simulator", SIMULATORS),
     )
-    planning = "pddl_goal" in data
+    if chat:
+        # An existing scenario can serve as the scene and initial-state template.
+        for key in ("actions", "pddl_goal", "expected", "replanning", "manipulation_graph"):
+            data.pop(key, None)
+    planning = chat or "pddl_goal" in data
     goal = data.get("pddl_goal")
     if "manipulation_graph" in data:
         if not planning:
@@ -301,7 +305,7 @@ def load_scenario(path: Path, *, visualization=None, simulator=None) -> Scenario
         choice(data["manipulation_graph"], "manipulation_graph", ("unchanged", "write_back"))
     if "replanning" in data and (not planning or type(data["replanning"]) is not bool):
         raise InputError("replanning: expected a boolean in a PDDL scenario")
-    if planning and (
+    if "pddl_goal" in data and (
         not isinstance(goal, str) or not goal.strip().startswith("(") or not goal.strip().endswith(")")
     ):
         raise InputError("pddl_goal: expected a parenthesized PDDL expression")

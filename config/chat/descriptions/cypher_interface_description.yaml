@@ -1,0 +1,58 @@
+interface_description: |
+  <Cypher Interface Description>
+    Labels in Database:
+      - Object: a node representing an object in the world.
+        - nodeSymbol: a unique string identifier
+        - class: a string identifying the object's semantic class or type
+        - center: the 3D position of the object, as a POINT type
+        - bbox_center and bbox_dim: the bounding-box center and XYZ dimensions, as POINT values
+        - name: an optional object name
+      - MeshPlace: a node representing a 2D segment of space the robot might be able to move to.
+        - nodeSymbol: a unique string identifier
+        - class: a string identifying the place's semantic class or type
+        - center: the 3D position of the mesh place, as a POINT type
+      - Place: a node representing a 3D region of free space
+        - nodeSymbol: a unique string identifier
+        - center: the 3D position of the place, as a POINT type
+      - Room: a node representing a room or higher-level region
+        - nodeSymbol: a unique string identifier
+        - class: a string identifying the room's semantic class or type
+        - center: the 3D position of the room, as a POINT type
+      - Building: a node representing a building in the scene.
+        - nodeSymbol: a unique string identifier
+        - center: the 3D position of the building, as a POINT type
+      - Robot: a node representing a robot and its current pose.
+        - name: a unique string identifier
+        - position: the 3D position of the robot, as a POINT type
+        - qx: the X component of the robot's orientation quaternion
+        - qy: the Y component of the robot's orientation quaternion
+        - qz: the Z component of the robot's orientation quaternion
+        - qw: the scalar component of the robot's orientation quaternion
+
+    Places and Mesh Places represent a higher level of the hierarchy compared to Objects, but lower level than Rooms.
+
+    Types of edges:
+      - Hierarchical edges: (a)-[:CONTAINS]->(b) goes from the parent to the child.
+        Building can contain Room. Room can contain Place or MeshPlace. Place and MeshPlace can contain Object.
+        Example: MATCH (r:Room {nodeSymbol: 'R2'})-[:CONTAINS]->(p)-[:CONTAINS]->(o:Object)
+                 RETURN DISTINCT o.nodeSymbol, o.class LIMIT 50
+      - Connectivity edges: connect nodes in the same layer.
+        - (a)-[:OBJECT_CONNECTED]-(b)
+        - (a)-[:PLACE_CONNECTED]-(b)
+        - (a)-[:MESH_PLACE_CONNECTED]-(b)
+        - (a)-[:ROOM_CONNECTED]-(b)
+        - (a)-[:BUILDING_CONNECTED]-(b)
+      - Holding: [:HOLDS] connects a Robot to an Object it is directly gripping.
+        For example, (robot)-[:HOLDS]->(box) means the robot is carrying the box.
+        The box's position follows the robot. Use robot.position for its current
+        location while held. The object's center and bbox_center record its last
+        resting position and update when the object is placed.
+        A pick removes the object's CONTAINS relationship and creates HOLDS.
+        A placement removes HOLDS and reattaches the object with CONTAINS to a
+        MeshPlace or Place of the same layer as its previous parent, when it had one.
+
+    Use case-sensitive node symbols, for example O383 and P189060.
+    Submit a single read-only query, return selected properties, and limit listings to at most 50 rows.
+    Use point.distance for distance queries. Do not use deprecated distance().
+    Do not use APOC procedures or functions.
+  </Cypher Interface Description>

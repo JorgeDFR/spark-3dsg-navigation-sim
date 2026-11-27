@@ -8,9 +8,19 @@ make smoke
 make test
 ```
 
-- `make check-compose` checks the headless and RViz Compose configurations.
+- `make check-compose` checks the headless, RViz, and chat interface Compose configurations.
 - `make smoke` runs the three scripted Office missions headlessly. The checkpoints and relocation missions expect success. The closure mission expects a `blocked_path` failure.
-- `make test` checks the simulator, Docker mounts, and live ROS executor behavior. The corridor test assertions still expect seven actions. The bundled route now contains six.
+- `make test` checks the simulator, Docker mounts, and live ROS executor behavior.
+
+## Check the chat interface
+
+`make build-chat` runs the offline terminal checks, including candidate review, planner feedback after a failed turn, and a long Markdown answer in a narrow terminal.
+
+```bash
+make test-integration TEST_SUITE=planner
+```
+
+The planner suite checks object highlights from a fresh graph snapshot. It also uses a headless chat session to reject a candidate and a stale approval, then checks that only the accepted candidate moves the robot. For the live check, follow the cabinet-and-bench demo. Confirm that RViz draws the bounding box and the route while the robot stays idle. Accept the route and verify the placement result. [Chat interface setup and demo](../README.md#chat-interface-in-rviz)
 
 ## Check the RViz Scenario Editor
 

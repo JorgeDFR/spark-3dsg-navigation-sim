@@ -1,0 +1,23 @@
+client:
+  client_type: openrouter
+  # Set OPENROUTER_API_KEY in the environment.
+  require_parameters: true
+model_info:
+  model: deepseek/deepseek-v4.1-flash-1017
+  temperature: null
+  # seed: 123
+  # openrouter_provider: <provider slug>
+agent_info:
+  prompt_settings:
+    base_prompt: agent_prompt.yaml
+  tools:
+    - name: run_cypher_query
+      bound_args:
+        dsgdb_conf:
+          dsg_interface_type: heracles
+          uri: ${HERACLES_NEO4J_URI}
+          read_only: true
+    - name: propose_plan
+    - name: highlight_objects
+  tool_interface: openrouter
+  max_iterations: 8

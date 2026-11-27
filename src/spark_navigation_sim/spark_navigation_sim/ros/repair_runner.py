@@ -45,8 +45,9 @@ def run_repair_mission(scenario, robot, node, publisher, recorder, check_running
     node.create_subscription(
         ActionResultMsg, f"{node.get_namespace()}/nav_executor/action_result", receive, RESULT_QOS,
     )
-    with planner_session(scenario, node, executor, recorder, check_running, graph_topic) as session:
-        plans, statuses, requests, wait, send, report_timing = session
+    with planner_session(scenario, node, executor, recorder, check_running, graph_topic,
+                         held_object=lambda: sim.held_object) as session:
+        plans, statuses, requests, wait, send, report_timing, _ = session
         wait(publisher.get_subscription_count, 10, "executor command subscription discovery")
         old_plan_id = ""
         while True:

@@ -94,7 +94,7 @@ def test_scenario_draft_can_reopen_and_edit_a_pddl_scenario(tmp_path):
     assert loaded.world.robot.initial == draft.world.robot.initial
 
 
-def run_office_demo(scenario, output, simulator="minimalist", timeout=135):
+def run_office_demo(scenario, output, simulator="minimalist", timeout=135, *, replans=False):
     process = subprocess.run(
         ["bash", "scripts/shell/run_scenario.sh", str(scenario), "--simulator", simulator,
          "--visualization", "none", "--output", str(output)],
@@ -104,7 +104,8 @@ def run_office_demo(scenario, output, simulator="minimalist", timeout=135):
     directory, = (output / "runs").iterdir()
     result = json.loads((directory / "result.json").read_text())
     assert result["mission_completion_success"] is True
-    assert (directory / "compiled_plan.json").is_file()
+    plan_file = "compiled_plans.jsonl" if replans else "compiled_plan.json"
+    assert (directory / plan_file).is_file()
     assert not (directory / "resolved_actions.yaml").exists()
     return directory
 
@@ -203,7 +204,7 @@ def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path, mod
     scenario["manipulation_graph"] = mode
     path = tmp_path / source.name
     path.write_text(yaml.safe_dump(scenario))
-    directory = run_office_demo(path, tmp_path, timeout=240)
+    directory = run_office_demo(path, tmp_path, timeout=240, replans=True)
     assert json.loads((directory / "run_metadata.json").read_text())["manipulation_graph"] == mode
     first, replacement = read_rows(directory, "compiled_plans.jsonl")
     assert not (directory / "compiled_plan.json").exists()
@@ -233,7 +234,7 @@ def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path, mod
     assert not closed_edges.intersection(traversed)
     state = json.loads((directory / "task_state.json").read_text())
     assert state["held_object"] is None
-    assert state["objects"]["o158"] == waypoint_position(directory, "P68900", "xyz")
+    assert state["objects"]["o158"] == waypoint_position(directory, "P78989", "xyz")
 
 
 def obstacle_event(name, x, y):
@@ -332,3 +333,78 @@ def test_replanning_continues_while_holding(tmp_path):
     state = json.loads((directory / "task_state.json").read_text())
     assert state["held_object"] is None
     assert state["objects"]["o1"] == [1.55, 0., 0.]
+
+
+def test_chat_highlights_an_object_from_a_fresh_graph_snapshot(monkeypatch):
+    from types import SimpleNamespace
+
+    import spark_dsg
+
+    from spark_navigation_sim.ros.chat_runner import ChatSession
+
+    graph = spark_dsg.DynamicSceneGraph()
+    attrs = spark_dsg.ObjectNodeAttributes()
+    attrs.bounding_box = spark_dsg.BoundingBox([2.0, 4.0, 6.0], [1.0, 2.0, 3.0])
+    assert graph.add_node("OBJECTS", spark_dsg.NodeSymbol("O", 383).value, attrs)
+    snapshot = graph.to_binary(False)
+    highlights = []
+    robot = SimpleNamespace(action_display=SimpleNamespace(highlight=highlights.append))
+    session = ChatSession(None, robot, None, None, None, None, None, None)
+    monkeypatch.setattr(session, "graph", lambda: spark_dsg.DynamicSceneGraph.from_binary(snapshot))
+
+    reply = session.handle({"operation": "highlight", "symbols": ["O383"]}, planner=None)
+
+    assert reply == {"message": "Highlighted o383"}
+    segments = highlights[0]["o383"]
+    assert len(segments) == 24
+    assert segments[:2] == [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+    assert len(set(segments)) == 8
+
+
+def test_chat_rejects_one_candidate_and_executes_only_the_approved_plan(tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    from spark_navigation_sim.io.scenario_schema import load_scenario
+    from spark_navigation_sim.ros.chat_runner import run
+
+    dsg = tmp_path / "fixture.dsg.json"
+    make_fixture(dsg)
+    path = tmp_path / "scene.yaml"
+    path.write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "scenario_id": "chat_test",
+        "world": str(ROOT / "tests/fixtures/worlds/office_loop.yaml"),
+        "dsg": dsg.name,
+        "initial_state": {"robot_pose": {"x": 0, "y": 1, "yaw": 0}},
+        "max_duration_s": 12,
+    }))
+    client = tmp_path / "client.py"
+    client.write_text("""
+import json
+import socket
+import sys
+
+with socket.socket(fileno=int(sys.argv[-1])) as client, client.makefile("rwb") as stream:
+    def ask(operation, **fields):
+        stream.write(json.dumps(dict(operation=operation, **fields)).encode() + b"\\n")
+        stream.flush()
+        return json.loads(stream.readline())
+
+    candidate = ask("propose", goal="(at-place p0)")["plan_id"]
+    assert "already awaiting" in ask("propose", goal="(at-place p2)")["message"]
+    assert "no longer" in ask("accept", plan_id="stale")["message"]
+    assert "rejected" in ask("reject", plan_id=candidate)["message"]
+    candidate = ask("propose", goal="(at-place p2)")["plan_id"]
+    assert "SUCCESS" in ask("accept", plan_id=candidate)["message"]
+    assert "already satisfied" in ask("propose", goal="(at-place p2)")["message"]
+""")
+    scene = load_scenario(path, visualization="none", simulator="minimalist", chat=True)
+    run(scene, SimpleNamespace(output=tmp_path), [sys.executable, str(client)], {})
+    directory, = (tmp_path / "runs").iterdir()
+    metrics = json.loads((directory / "metrics.json").read_text())
+    assert metrics["plan_count"] == 1
+    assert metrics["distance_traveled_m"] == pytest.approx(1)
+    plan = json.loads((directory / "compiled_plan.json").read_text())
+    assert plan["actions"][-1]["points"][-1] == [1, 1]
+    assert all(row["plan_id"] == plan["plan_id"] for row in read_rows(directory, "executed_actions.jsonl"))

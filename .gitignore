@@ -6,7 +6,6 @@ __pycache__/
 data/*
 !data/scenes/
 data/scenes/*
-!data/scenes/scene_graph.json
 !data/scenes/examples/
 data/scenes/examples/*
 !data/scenes/examples/README.md
@@ -21,4 +20,4 @@ output/*
 
 TODO.md
 AGENTS.md
-/CHANGELOG.md
+CHANGELOG.md

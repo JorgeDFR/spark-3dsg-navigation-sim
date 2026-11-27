@@ -1,6 +1,6 @@
 schema_version: 1
 scenario_id: inspect_and_move
-dsg: ../../../data/scenes/scene_graph.json
+dsg: ../scenes/scene_graph.json
 initial_state:
   robot_pose: {x: 0.0, y: 0.0, yaw: 0.0}
 world: ../worlds/task_route.yaml

@@ -1,0 +1,8 @@
+labelspace_description: |
+  <Labelspace Description>
+    The available labels at each layer come from the loaded scene graph. Synonyms should be mapped to labels present in that graph.
+    Inspect the class property on Object, MeshPlace, or Room nodes to discover labels for a layer. If class is missing, report that the class is unavailable.
+    For example:
+      MATCH (n:Object) WHERE n.class IS NOT NULL
+      RETURN DISTINCT n.class ORDER BY n.class LIMIT 50
+  </Labelspace Description>

@@ -29,7 +29,7 @@ def write_jsonl(path: Path, rows) -> None:
 
 
 class RunRecorder:
-    def __init__(self, output: Path, root: Path, scenario: Scenario, *, scratch: Path | None = None):
+    def __init__(self, output: Path, root: Path, scenario: Scenario, *, scratch: Path | None = None, chat=False):
         self.started = time.monotonic()
         self.plan = scenario.plan
         self.planning = []
@@ -52,7 +52,7 @@ class RunRecorder:
         settings = scenario.settings
         if scenario.graph is not None or settings.visualization == "rviz":
             locks["graph"] = "graph.lock.repos"
-        if scenario.goal is not None:
+        if scenario.goal is not None or chat:
             locks["planner"] = "planner.lock.repos"
             locks["heracles"] = "heracles.lock.repos"
         if settings.visualization == "rviz" or settings.simulator == "physics":
@@ -61,7 +61,7 @@ class RunRecorder:
                      for name, path in locks.items()}
         self.metadata = {
             "command": sys.argv, **asdict(settings), "pddl_goal": scenario.goal,
-            "graph_source": "heracles" if scenario.goal is not None else None,
+            "graph_source": "heracles" if scenario.goal is not None or chat else None,
             "source_graph": {"path": str(scenario.graph_path), "sha256": scenario.graph_checksum},
             "upstream_versions": lock_data,
             "backend": "gazebo_harmonic" if settings.simulator == "physics" else "minimalist",

@@ -527,7 +527,7 @@ def planner_probe(path):
         broadcaster.sendTransform(pose)
         with heracles_session(scenario, recorder.directory, lambda: None, logs=scratch / "logs") as (topic, check):
             with planner_session(scenario, node, executor, recorder, check, topic) as session:
-                plans, statuses, _, wait, _, timing = session
+                plans, statuses, _, wait, _, timing, _ = session
 
                 def terminal():
                     return next((s for s in statuses if s.status in (

@@ -168,7 +168,7 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
             if mode == "write_back":
                 from ..io.heracles_manipulation import manipulation_writer
 
-                writer = manipulation_writer(scenario.graph, graph_id)
+                writer = manipulation_writer(scenario.graph, scenario.world.robot.name)
         physics_session = nullcontext()
         if scenario.settings.simulator == "physics":
             from ..physics.gazebo import gazebo_session

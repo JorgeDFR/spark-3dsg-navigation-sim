@@ -1,0 +1,7 @@
+services:
+  core:
+    image: spark-3dsg-navigation-sim:chat
+    build:
+      target: chat
+    environment:
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"

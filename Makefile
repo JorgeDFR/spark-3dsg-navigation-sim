@@ -15,11 +15,17 @@ RUN_CORE = $(call run_service,core,,--no-deps)
 DESKTOP = $(if $(filter none,$(VISUALIZATION)),,$(if $(DISPLAY),$(wildcard $(or $(XAUTHORITY),$(HOME)/.Xauthority))))
 RUN_SCENARIO = $(call run_service,$(PROFILE),$(if $(DESKTOP),-f compose.yaml -f compose.visualization.yaml))
 SCENARIO_ARGS = $(if $(VISUALIZATION),--visualization "$(VISUALIZATION)") $(if $(SIMULATOR),--simulator "$(SIMULATOR)") $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
+CHAT_AGENT_CONFIG ?= config/chat/agent_config.yaml
+CHAT_ROS_DOMAIN_ID ?= 43
+CHAT_BOLT_PORT ?= 17688
+CHAT_SCENE = $(or $(if $(filter command line environment,$(origin SCENARIO)),$(SCENARIO)),scenarios/chat/office.yaml)
+CHAT_COMPOSE = HERACLES_BOLT_PORT="$(CHAT_BOLT_PORT)" ROS_DOMAIN_ID="$(CHAT_ROS_DOMAIN_ID)" \
+	$(COMPOSE) -p spark-chat -f compose.yaml -f compose.chat.yaml
 EDITOR_SCENARIO = $(if $(filter command line environment,$(origin SCENARIO)),$(SCENARIO))
 INTEGRATION_PROFILE = $(if $(filter physics,$(TEST_SUITE)),full,$(PROFILE))
 INTEGRATION_SUITES = $(if $(filter all,$(TEST_SUITE)),tests/graph tests/planner $(if $(filter full,$(INTEGRATION_PROFILE)),tests/physics),tests/$(TEST_SUITE))
 
-.PHONY: help check-compose build test smoke run edit-scenario validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-example-graphs lock-dependencies clean core-only check-profile
+.PHONY: build-chat chat clean-chat help check-compose build test smoke run edit-scenario validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-graph lock-dependencies clean core-only check-profile
 
 help: ## Show available commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -30,9 +36,10 @@ core-only:
 check-profile:
 	@[[ "$(PROFILE)" =~ ^(core|full)$$ ]] || { echo "Use PROFILE=core or PROFILE=full" >&2; exit 2; }
 
-check-compose: ## Validate headless and desktop Compose configurations
+check-compose: ## Validate headless, desktop, and chat Compose configurations
 	@$(COMPOSE) --profile full config --quiet
 	@$(COMPOSE) -f compose.yaml -f compose.visualization.yaml --profile full config --quiet
+	@$(CHAT_COMPOSE) -f compose.visualization.yaml config --quiet
 
 build: check-profile ## Build PROFILE=core or PROFILE=full
 	@$(COMPOSE) $(call compose_profile,$(PROFILE)) build $(PROFILE)
@@ -46,6 +53,19 @@ smoke: core-only ## Run the shared scripted validation missions on the minimalis
 
 run: check-profile ## Open SCENARIO in RViz by default. Set VISUALIZATION=none for headless runs
 	@$(RUN_SCENARIO) bash scripts/shell/run_scenario.sh "$(SCENARIO)" $(SCENARIO_ARGS)
+
+build-chat: core-only ## Build the chat interface image
+	@$(CHAT_COMPOSE) build core
+	@$(CHAT_COMPOSE) pull --policy missing heracles-db
+
+chat: core-only ## Start the chat interface and RViz with CHAT_AGENT_CONFIG=<YAML path>
+	@test -n "$(DISPLAY)" -a -f "$(or $(XAUTHORITY),$(HOME)/.Xauthority)" || { echo "The chat interface requires DISPLAY and an Xauthority file. See the README RViz setup." >&2; exit 2; }
+	@$(CHAT_COMPOSE) -f compose.visualization.yaml run --rm --pull never --name spark-chat-session core \
+		python3 -m spark_navigation_sim.ros.chat_runner "$(patsubst output/%,/home/spark/output/%,$(CHAT_SCENE))" --agent-config "$(CHAT_AGENT_CONFIG)" \
+		$(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
+
+clean-chat: ## Stop the chat Neo4j sidecar and keep session results
+	@$(CHAT_COMPOSE) down
 
 edit-scenario: core-only ## Open the RViz scenario editor with DSG=<container path> or SCENARIO=<path>
 	@test -n "$(DSG)$(EDITOR_SCENARIO)" && ! { test -n "$(DSG)" && test -n "$(EDITOR_SCENARIO)"; } || { echo "Set either DSG=<container path> or SCENARIO=<path>." >&2; exit 2; }
@@ -88,20 +108,29 @@ generate-world: ## Export an idealized world from DSG
 	@test -n "$(DSG)" || { echo "Set DSG=/home/spark/data/<file>" >&2; exit 2; }
 	@$(RUN_CORE) python3 -m spark_navigation_sim.io.world_generation "$(DSG)"
 
-resave-example-graphs: ## Reserialize and replace both bundled DSG examples using the core image
+resave-graph: export DSG := $(DSG)
+resave-graph: ## Update DSG=<host path> in place using the core image's Spark-DSG encoder
 	@set -euo pipefail; \
-		result=$$(DATA_DIR="$(CURDIR)/data" OUTPUT_DIR="$(CURDIR)/output" \
-			$(COMPOSE) run --rm -T --pull never --no-deps \
-			-v "$(CURDIR)/scripts/python/resave_example_graphs.py:/tmp/resave_example_graphs.py:ro" \
-			core python3 /tmp/resave_example_graphs.py | tail -n 1); \
-		[[ "$$result" == /home/spark/output/dsg_resave__* ]]; \
-		directory="output/$${result##*/}"; \
-		mit=mit_courtyard_ade20k_full_dsg_with_mesh.json; \
-		office=uhumans2_office_ade20k_full_dsg_with_mesh.json; \
-		test -s "$$directory/$$mit" -a -s "$$directory/$$office"; \
-		mv -- "$$directory/$$mit" "$$directory/$$office" data/scenes/examples/; \
-		rmdir "$$directory"; \
-		echo "Resaved both example graphs as Spark-DSG v1.1.5."
+		if ! source=$$(realpath -e -- "$$DSG" 2>/dev/null) || [[ ! -f "$$source" || ! -r "$$source" ]]; then \
+			echo "Set DSG to a readable host graph file." >&2; exit 2; \
+		fi; \
+		case "$${source##*/}" in \
+			*.json|*.bson|*.sparkdsg) extension=".$${source##*.}" ;; \
+			?*.*) echo "Expected .json, .bson, .sparkdsg, or an extensionless binary graph." >&2; exit 2 ;; \
+			*) extension=.sparkdsg ;; \
+		esac; \
+		staging=$$(mktemp -d "$(CURDIR)/output/dsg_resave.XXXXXX"); \
+		replacement=; \
+		trap 'rm -rf -- "$$staging"; if [[ -n "$$replacement" ]]; then rm -f -- "$$replacement"; fi' EXIT; \
+		OUTPUT_DIR="$$staging" $(call run_service,core,,--no-deps \
+			-v "$$source:/tmp/input$$extension:ro" \
+			-v "$(CURDIR)/scripts/python/resave_graph.py:/tmp/resave_graph.py:ro") \
+			python3 /tmp/resave_graph.py "/tmp/input$$extension" "/home/spark/output/graph$$extension"; \
+		replacement=$$(mktemp "$${source%/*}/.dsg_resave.XXXXXX"); \
+		cp -- "$$staging/graph$$extension" "$$replacement"; \
+		chmod --reference="$$source" -- "$$replacement"; \
+		mv -fT -- "$$replacement" "$$source"; \
+		printf 'Resaved %s\n' "$$source"
 
 lock-dependencies: ## Resolve the maintainer manifest into a candidate under ./output
 	@$(DOCKER) build --target resolver -f docker/Dockerfile.core -t spark-3dsg-navigation-sim:resolver .

@@ -2,6 +2,7 @@ import csv
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import time
@@ -54,7 +55,6 @@ def test_ros_scenario_artifacts(tmp_path, name, status, success):
     assert result["mission_completion_success"] is success
     metrics = read_json(run / "metrics.json")
     assert metrics["plan_count"] == 1
-    assert metrics["action_result_counts"][status] == (7 if success else 1)
     assert metrics["distance_traveled_m"] > 0
     with (run / "robot_poses.csv").open() as stream:
         poses = [(float(row["x"]), float(row["y"])) for row in csv.DictReader(stream)]
@@ -75,7 +75,11 @@ def test_ros_scenario_artifacts(tmp_path, name, status, success):
         assert metrics["collision_attempts_prevented"] == 1
         assert metrics["disturbance_to_stop_s"] > 0
     results = [json.loads(line)["status"] for line in (run / "executed_actions.jsonl").read_text().splitlines()]
-    assert results == (["SUCCESS"] * 7 if success else ["SUCCESS"] * 4 + ["FAILED"] + ["PREEMPTED"] * 2)
+    expected = ["SUCCESS"] * 6 if success else ["SUCCESS"] * 4 + ["FAILED", "PREEMPTED"]
+    assert results == expected
+    assert metrics["action_result_counts"] == {
+        status: expected.count(status) for status in ("SUCCESS", "FAILED", "PREEMPTED")
+    }
 
 
 def test_mixed_action_scenario_over_ros(tmp_path):
@@ -116,7 +120,8 @@ def test_sigint_records_interrupted_action_and_exits(tmp_path):
         )
         try:
             deadline = time.monotonic() + 15
-            while "ACTIVE FOLLOW" not in log_path.read_text():
+            # A completed first step shows that the executor accepted the route.
+            while not re.search(r"\b1/\d+\s+SUCCESS\s+FOLLOW\b", log_path.read_text()):
                 assert process.poll() is None and time.monotonic() < deadline, log_path.read_text()
                 time.sleep(0.02)
             process.send_signal(signal.SIGINT)

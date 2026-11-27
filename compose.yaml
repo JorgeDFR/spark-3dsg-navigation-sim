@@ -17,6 +17,7 @@ services:
     stop_grace_period: 30s
     environment:
       HERACLES_NEO4J_URI: "bolt://127.0.0.1:${HERACLES_BOLT_PORT:-17687}"
+      HERACLES_TEMPORARY_SIDECAR: "1"
       HERACLES_NEO4J_USERNAME: neo4j
       HERACLES_NEO4J_PASSWORD: "${HERACLES_NEO4J_PASSWORD:-spark-local-heracles}"
       HERACLES_PUBLISH_HZ: "${HERACLES_PUBLISH_HZ:-1}"

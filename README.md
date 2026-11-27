@@ -1,18 +1,17 @@
 # Spark 3D Scene Graph Navigation Simulator
 
-Run scripted robot missions or plan from a PDDL goal using a saved Spark-DSG scene graph. Watch the robot in RViz or run headlessly and inspect the recorded results.
+Run scripted robot missions, plan from a PDDL goal, or give instructions in a chat interface using a saved Spark-DSG scene graph. Watch the robot in RViz or run headlessly and inspect the recorded results.
 
 ## Quick start
 
 Use a Linux host with Docker Engine, the Docker Compose plugin, and GNU Make. Build from the repository root. Docker supplies Ubuntu 24.04, ROS 2 Jazzy, OmniPlanner, Heracles with a Neo4j service, and RViz. The core demo runs on CPU and uses the bundled Office scene.
 
 ```bash
-mkdir -p output
 make build
-make run VISUALIZATION=none
+make run
 ```
 
-This runs the Office corridor checkpoints mission once and prints its outcome and run directory. To watch the same mission, run `make run` from an X11 or XWayland session and click **Start simulation** in RViz's **Simulation** panel.
+Run `make run` from an X11 or XWayland session and click **Start simulation** in RViz's **Simulation** panel. The terminal prints the outcome and run directory. Use `make run VISUALIZATION=none` for a headless run.
 
 RViz stays open for inspection after the attempt. **Stop attempt** ends the current run and records a `STOPPED` outcome. **Retry from start** restores the initial state and runs again. A planning scenario computes a fresh plan on retry. Close RViz or press **Ctrl+C** in the terminal to end the session.
 
@@ -34,10 +33,46 @@ Browse all [Office planning scenarios](scenarios/planning/) and [scripted valida
 To add a timed barrier to your own mission, see [Schedule an obstacle](docs/SCENARIO_FORMAT.md#schedule-an-obstacle).
 
 ```bash
-make run SCENARIO=scenarios/planning/deliver_supply_box.yaml VISUALIZATION=none
+make run SCENARIO=scenarios/planning/deliver_supply_box.yaml
 ```
 
 Planning runs import the scene graph into Heracles before **Ready to start**. RViz and the planner use that published graph. Set `initial_state.objects` to change starting locations or enable `manipulation_graph: write_back` to reflect successful picks and placements in the graph. [Set object starting positions](docs/SCENARIO_FORMAT.md#set-object-starting-positions) · [Configure manipulation write-back](docs/SCENARIO_FORMAT.md#choose-how-manipulation-updates-the-graph)
+
+## Chat Interface in RViz
+
+Set `OPENROUTER_API_KEY` in your shell, or copy [`.env.example`](.env.example) to `.env` if you do not have one and set the key there.
+
+```bash
+export OPENROUTER_API_KEY='<your OpenRouter API key>'
+```
+
+Then run in the terminal.
+
+```bash
+make build-chat
+make chat
+# Optional custom scene and agent settings
+make chat SCENARIO=scenarios/chat/my_scene.yaml CHAT_AGENT_CONFIG=config/my-chat/agent_config.yaml
+```
+
+The defaults are [the Office scene](scenarios/chat/office.yaml) and [the chat agent configuration](config/chat/agent_config.yaml), which uses `deepseek/deepseek-v4.1-flash-1017`. To customize the model or tools, copy the `config/chat/` directory and edit the YAML. The agent locates its prompt relative to the agent file, and the prompt locates its descriptions relative to the prompt file. Restart the session to apply edits.
+
+Once the default Office scene opens in RViz, enter these prompts in the same chat session.
+
+| Enter in the chat | What to expect |
+| --- | --- |
+| `How many objects are in the scene?` | The scene graph contains 215 objects. |
+| `How many of each kind?` | A table lists counts for 27 object classes. |
+| `Highlight the cabinet that is in front of the robot.` | RViz outlines the cabinet directly ahead. |
+| `Pick up that cabinet and place it close to the bench on its left side.` | The agent may ask which bench and what “left side” refers to. |
+| `The one closest to the cabinet. When I said left side I meant left side of the cabinet.` | The planner previews a route to pick up the cabinet and place it near the bench. |
+| `/accept` | After you review the route in RViz, the robot executes it. The terminal reports the placement result. |
+
+Review each candidate in RViz before accepting it. The robot stays at its current pose while you review. If execution stops on a blocked path, ask for another plan and review the new candidate. Successful picks and placements update the session's graph. Your prompts and returned graph context are sent to the model provider configured for the session.
+
+Scene answers use Markdown and stay in terminal scrollback. A review panel shows candidate actions and approval commands. If planning produces no candidate, the terminal shows the planner's result for the attempted goal. Solver timings are saved in `planning_timings.jsonl` in the session's results directory.
+
+Enter `/quit` or close RViz to finish. The terminal prints the session's results directory. Run `make clean-chat` to stop its Neo4j sidecar.
 
 ## Create and edit scenarios in RViz
 

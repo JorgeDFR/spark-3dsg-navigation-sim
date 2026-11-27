@@ -42,17 +42,17 @@ The publisher sends a full `hydra_msgs/msg/DsgUpdate` snapshot on `/hilbert/sim/
 
 ## Read or update the planning graph
 
-For a PDDL scenario, `make run` starts the Neo4j service and imports the mesh-free Spark-DSG into a session-scoped graph before execution. The publisher reads Neo4j for each full `hydra_msgs/msg/DsgUpdate` at `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz). RViz reads the same topic the runner uses to supply the planner. Find `/hilbert/sim/heracles/graph_<run_id>` in the terminal or look up `heracles_topic` and `heracles_run_id` in the attempt’s `run_metadata.json`. Retry restores the initial graph on the same topic. The records are removed when the session exits.
+For a PDDL scenario, `make run` starts the Neo4j service and imports the scene into a dedicated Neo4j sidecar before execution. The publisher keeps the mesh-free Spark-DSG in memory and applies current Neo4j object state to each full `hydra_msgs/msg/DsgUpdate` at `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz). RViz reads the same topic the runner uses to supply the planner. Find `/hilbert/sim/heracles/graph_<run_id>` in the terminal or look up `heracles_topic` and `heracles_run_id` in the attempt’s `run_metadata.json`. Retry restores the initial graph on the same topic. Use one active scene per Bolt port. Normal shutdown removes its records. If a run is interrupted, the next launch replaces stale scene records in the temporary sidecar before loading the new scene.
 
-By default the runner forwards a single database snapshot to
+By default the runner forwards a single graph snapshot to
 `/hilbert/omniplanner_node/dsg_in` and executes one compiled plan. Set
 `replanning: true` in a PDDL scenario to forward graph updates and keep the
 planner running during execution. The runner stops an invalidated plan and
 submits its confirmed progress and current blocked edges. Heracles continues
 to publish graph belief from Neo4j. The optional manipulation write-back mode
 also reflects successful picks and placements in that stream. A picked object
-is retained in Neo4j under `HOLDS_OBJECT` and omitted from the snapshot until
-placement. [Configure manipulation write-back](SCENARIO_FORMAT.md#choose-how-manipulation-updates-the-graph)
+is retained in Neo4j via `(:Robot)-[:HOLDS]->(:Object)` and omitted from the snapshot until
+placement. For replanning, the runner retains that object’s node in the planner input without its former scene links so OmniPlanner can resolve the held symbol. [Configure manipulation write-back](SCENARIO_FORMAT.md#choose-how-manipulation-updates-the-graph)
 
 | Use | Topic | Type |
 | --- | --- | --- |
@@ -67,11 +67,10 @@ While the session is open, query its object positions from the host.
 docker compose exec heracles-db bash -c 'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}"'
 ```
 
-In Cypher Shell, list current graphs and edit an object by run ID and symbol. Replace `RUN_ID` with the value from `run_metadata.json`.
+In Cypher Shell, edit an object by its case-sensitive symbol. For a chat session, add `-p spark-chat` to the Docker Compose command.
 
 ```cypher
-MATCH (g:SimulationGraph) RETURN g.runId;
-MATCH (:SimulationGraph {runId: 'RUN_ID'})-[:HAS_OBJECT]->(o:Object {nodeSymbol: 'O109'})
+MATCH (o:Object {nodeSymbol: 'O109'})
 WITH o, point({x: -5.52, y: 38.42, z: 1.2}) AS target
 SET o.bbox_center = point({
   x: o.bbox_center.x + (target.x - o.center.x),

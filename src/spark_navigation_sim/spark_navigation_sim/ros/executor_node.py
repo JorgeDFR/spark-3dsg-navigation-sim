@@ -66,7 +66,9 @@ class ExecutorNode(Node):
             return
         if self.expected_plan_id is not None and msg.plan_id != self.expected_plan_id:
             return
-        plan = read_plan(msg, self.map)
+        self.execute(read_plan(msg, self.map))
+
+    def execute(self, plan) -> None:
         self.sim.submit(plan)
         reason = self.sim.plan_events[-1]["reason"]
         if reason not in ("accepted", "duplicate_plan"):

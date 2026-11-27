@@ -10,7 +10,7 @@ Open the copy, set a new `scenario_id`, and edit the starting pose or goal. Then
 
 ```bash
 make validate SCENARIO=scenarios/planning/my_office_mission.yaml
-make run SCENARIO=scenarios/planning/my_office_mission.yaml VISUALIZATION=none
+make run SCENARIO=scenarios/planning/my_office_mission.yaml
 ```
 
 `make validate` checks the input files and, for planning, the waypoint bindings. Run the mission to check that the planner can solve the goal and that the actions can execute.
@@ -37,7 +37,7 @@ Add `DIAGNOSTICS=1` to `make edit-scenario` to retain editor and planner-check d
 ```bash
 make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml EDITOR_CHECK=1
 make validate SCENARIO=/home/spark/output/scenarios/my_mission.yaml
-make run SCENARIO=/home/spark/output/scenarios/my_mission.yaml VISUALIZATION=none
+make run SCENARIO=/home/spark/output/scenarios/my_mission.yaml
 ```
 
 Added goals stay marked in lavender across tabs with compact labels such as `visited-place(p123)`. The Goals tab shows the PDDL syntax. Scheduled obstacle boxes stay visible in muted orange, and the blocked edges reflect the current event preview time. The bright box and its **Move obstacle center** handle appear only while editing that box in **Events**.
@@ -66,6 +66,14 @@ Relative input paths start at the directory containing the scenario YAML. Absolu
 
 ## Use your own scene graph
 
+To update a saved graph to the Spark-DSG encoding used by the core image, run this from the repository root after `make build`.
+
+```bash
+make resave-graph DSG=data/scenes/my_scene.json
+```
+
+Use a host path, including an absolute path outside the checkout if needed. The command accepts `.json`, `.bson`, `.sparkdsg`, and extensionless binary graphs that the installed Spark-DSG can load. It verifies the graph's topology and embedded mesh before replacing the original file. If loading fails, check that the file is a readable Spark-DSG snapshot supported by the core image.
+
 Place the graph in the host data directory (`./data` by default). For example, `data/scenes/my_scene.json` is available inside the container as `/home/spark/data/scenes/my_scene.json`. Inspect it and export a world after building the core image.
 
 ```bash
@@ -78,6 +86,16 @@ The exporter prints the path to `world.yaml` under `output/worlds/dsg__*/` on th
 World generation uses `MESH_PLACES` waypoints and their edges for traversal, and imports `OBJECTS` positions when available. Choose connected waypoints for your mission. Crossing edges in the XY projection connect only at shared waypoints. Each waypoint needs distinct XY coordinates. Traversal is idealized from the route graph. The rendered mesh is for viewing, so review edges for clearance before treating the route as physically feasible.
 
 To author a route by hand, use `navigation.source: explicit_route_graph` and list named waypoints and undirected edges. Split edges at junctions and at any intermediate waypoints. Set `certified_clearance_radius_m` to the free clearance you can guarantee around the route centerlines and endpoints. It must cover the robot's `footprint_radius_m`. Use `<robot>/map` as the world frame. [Small authored world](../tests/fixtures/worlds/task_route.yaml), [Bundled Office world](../data/worlds/office.yaml)
+
+## Configure a chat session
+
+Start from the [Office chat scenario](../scenarios/chat/office.yaml). Set the scene graph, world or `generate_world`, and initial pose as described above. The simulator uses `max_duration_s` for each approved plan. Obstacle events follow the session's simulated clock, which advances during execution.
+
+```bash
+make chat SCENARIO=scenarios/chat/my_scene.yaml
+```
+
+You can also pass an existing mission to use its scene, starting state, and events. The chat interface obtains goals from the conversation and keeps the current robot pose and task state between approved plans. It uses the minimalist simulator, commits successful manipulation to the session graph, and asks for approval again whenever you request a new plan. [Launch the chat interface and review plans](../README.md#chat-interface-in-rviz)
 
 ## Set a planning goal
 

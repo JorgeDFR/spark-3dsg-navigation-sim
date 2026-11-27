@@ -55,6 +55,23 @@ def test_snapshot_bindings_and_binary_round_trip(synthetic):
         validate_world_binding(graph, world, "PLACES")
 
 
+@pytest.mark.parametrize("extension", [".json", ".sparkdsg"])
+def test_resave_accepts_meshless_graphs(synthetic, tmp_path, extension):
+    path, world = synthetic
+    graph = spark_dsg.DynamicSceneGraph.load(path)
+    source = tmp_path / f"source{extension}"
+    destination = tmp_path / f"resaved{extension}"
+    graph.save(source, include_mesh=False)
+
+    subprocess.run([
+        sys.executable, str(ROOT / "scripts/python/resave_graph.py"), str(source), str(destination),
+    ], check=True)
+
+    updated = spark_dsg.DynamicSceneGraph.load(destination)
+    assert summarize(updated) == summarize(graph)
+    validate_world_binding(updated, world, "PLACES")
+
+
 @pytest.mark.parametrize("layer_name", [spark_dsg.DsgLayers.PLACES, spark_dsg.DsgLayers.MESH_PLACES])
 def test_placement_uses_the_original_attachment_layer(layer_name):
     from spark_navigation_sim.io.heracles_manipulation import placement_attachments
