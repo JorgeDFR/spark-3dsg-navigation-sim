@@ -6,6 +6,8 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from copy import copy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,12 +15,15 @@ import spark_dsg
 from hydra_msgs.msg import DsgUpdate
 from omniplanner_msgs.msg import PddlGoalMsg, RegionPlanStatus, RegionReplanRequest
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from robot_executor_msgs.msg import ActionSequenceMsg
+from robot_executor_msgs.msg import ActionResultMsg, ActionSequenceMsg
 from ros_system_monitor_msgs.msg import NodeInfoMsg
 from std_srvs.srv import Trigger
 
+from ..adapters.dcist_messages import read_plan, write_plan
 from ..domain.motion import STEP
+from ..domain.planner_path import completed_source_actions, merge_follow_actions
 from ..io.graph_io import object_symbol
+from .executor_node import RESULT_QOS
 from .graph_publisher_node import SnapshotPublisher
 from .plan_output import show_planning, show_timing
 from .processes import stop
@@ -26,6 +31,31 @@ from .processes import stop
 PLUGIN = Path("config/planner/static_navigation.yaml")
 PREFIX = "/hilbert/omniplanner_node"
 PLAN_TOPIC = f"{PREFIX}/compiled_plan_out"
+FEEDBACK_TOPIC = f"{PREFIX}/executor_feedback"
+
+
+@dataclass(frozen=True)
+class PlannerPlan:
+    command: ActionSequenceMsg
+    waypoint_counts: tuple[tuple[int, ...], ...]
+
+
+def prepare_plan(message, world):
+    plan, waypoint_counts = merge_follow_actions(read_plan(message, world.frame), world)
+    if len(plan.actions) == len(message.actions):
+        return PlannerPlan(message, waypoint_counts)
+    command = copy(message)
+    actions = []
+    start = 0
+    for action, group in zip(plan.actions, waypoint_counts, strict=True):
+        if len(group) == 1:
+            actions.append(message.actions[start])
+        else:
+            merged = write_plan(replace(plan, actions=(action,)), world.frame, message.header.stamp)
+            actions.append(merged.actions[0])
+        start += len(group)
+    command.actions = actions
+    return PlannerPlan(command, waypoint_counts)
 
 
 @contextmanager
@@ -135,18 +165,46 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
     source_payload = payload
     repair = chat or scenario.data.get("replanning", False)
     ready, plans, statuses = [], [], []
+    latest = None
     goals = driver.create_publisher(PddlGoalMsg, f"{PREFIX}/visit_objects_pddl/pddl_goal", 10)
     snapshots = SnapshotPublisher(driver, f"{PREFIX}/dsg_in", frame)
 
     def heartbeat(msg):
         ready[:] = [msg]
 
+    def receive_plan(msg):
+        nonlocal latest
+        latest = prepare_plan(msg, scenario.world)
+        plans.append(latest)
+
     driver.create_subscription(NodeInfoMsg, f"{PREFIX}/node_status", heartbeat, 10)
-    driver.create_subscription(ActionSequenceMsg, PLAN_TOPIC, plans.append, 10)
+    driver.create_subscription(ActionSequenceMsg, PLAN_TOPIC, receive_plan, 10)
     requests = None
     if repair:
         requests = driver.create_publisher(RegionReplanRequest, f"{PREFIX}/replan_request", 10)
+        feedback = driver.create_publisher(ActionResultMsg, FEEDBACK_TOPIC, RESULT_QOS)
         driver.create_subscription(RegionPlanStatus, f"{PREFIX}/region_plan_status", statuses.append, 10)
+
+        def forward_result(msg):
+            # OmniPlanner indexes its original symbolic actions, while ROS clients see the merged plan.
+            if (
+                latest is None or msg.plan_id != latest.command.plan_id
+                or msg.robot_name != latest.command.robot_name
+                or not 0 <= msg.action_index < len(latest.waypoint_counts)
+                or msg.status == ActionResultMsg.STATUS_PREEMPTED
+            ):
+                return
+            start = completed_source_actions(latest.waypoint_counts, msg.action_index)
+            count = (len(latest.waypoint_counts[msg.action_index])
+                     if msg.status == ActionResultMsg.STATUS_SUCCESS else 1)
+            for index in range(start, start + count):
+                result = copy(msg)
+                result.action_index = index
+                feedback.publish(result)
+
+        driver.create_subscription(
+            ActionResultMsg, f"/{scenario.world.robot.name}/nav_executor/action_result", forward_result, RESULT_QOS,
+        )
 
         def forward(msg):
             nonlocal payload, source_payload
@@ -169,6 +227,7 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
             "-p", f"plugin_config_path:={PLUGIN.resolve()}",
             "-p", f"enable_region_repair:={'true' if repair else 'false'}",
             "-p", "region_indexed_feedback:=true",
+            "-r", f"/{scenario.world.robot.name}/nav_executor/action_result:={FEEDBACK_TOPIC}",
         ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=scratch,
             env={**os.environ, "ROS_LOG_DIR": str(logs)})
 
@@ -211,7 +270,7 @@ def planner_session(scenario, driver, executor, recorder, check_running, graph_t
         snapshots.publish(payload)
         wait_until(lambda: goals.get_subscription_count() and ready
                    and ready[-1].status == NodeInfoMsg.NOMINAL and "Ready to plan" in ready[-1].notes
-                   and (requests is None or requests.get_subscription_count()),
+                   and (requests is None or (requests.get_subscription_count() and feedback.get_subscription_count())),
                    20, "snapshot and goal subscription discovery")
         if not chat:
             timer.cancel()
@@ -237,7 +296,7 @@ def compile_plan(scenario, driver, executor, recorder, check_running, graph_topi
     with planner_session(scenario, driver, executor, recorder, check_running, graph_topic) as session:
         plans, _, _, wait_until, _, report_timing, _ = session
         wait_until(lambda: plans, 80, "plan compilation")
-        plan = plans[0]
+        plan = plans[0].command
         report_timing(plan.plan_id, "planned" if plan.actions else "empty plan")
         validate_plan(plan, scenario.world.robot.name)
         return plan

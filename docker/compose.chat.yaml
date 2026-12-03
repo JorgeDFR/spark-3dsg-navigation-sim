@@ -5,3 +5,11 @@ services:
       target: chat
     environment:
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+  full:
+    image: spark-3dsg-navigation-sim:chat-full
+    build:
+      target: chat
+      args:
+        CHAT_BASE: full-runtime
+    environment:
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"

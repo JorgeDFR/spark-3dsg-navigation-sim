@@ -8,3 +8,5 @@ initial_state:
     y: 28.17534828186035
     yaw: -0.24199615136658778
 max_duration_s: 120
+path_follower: bezier
+smoothness: 0.5

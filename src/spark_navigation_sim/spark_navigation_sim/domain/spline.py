@@ -4,7 +4,7 @@ from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from math import atan2, dist, hypot
 
-from ..domain.world import EPSILON
+from .world import EPSILON
 
 LOOKAHEAD = 0.07
 TRACKING_MARGIN = 0.02
@@ -45,6 +45,12 @@ class SampledSpline:
         width = self.lengths[index] - self.lengths[index - 1]
         fraction = (distance - self.lengths[index - 1]) / width if width else 0.0
         return (index - 1 + fraction) / self.steps
+
+    def sampled_point(self, distance):
+        index = max(1, bisect_left(self.lengths, distance))
+        width = self.lengths[index] - self.lengths[index - 1]
+        fraction = (distance - self.lengths[index - 1]) / width if width else 0.0
+        return interpolate(self.samples[index - 1], self.samples[index], fraction)
 
     def command(self, position, limits):
         # Restrict projection to the local stretch so loops and revisited
@@ -152,7 +158,7 @@ def bspline_path(points, strength, clearance):
     else:
         return None
     second = curve.derivative(2)
-    path = SampledSpline(lambda t: tuple(curve(t)), lambda t: (first(t), second(t)),
+    path = SampledSpline(lambda t: tuple(map(float, curve(t))), lambda t: (first(t), second(t)),
                          steps=32 * (count - 3))
     return path, guides
 

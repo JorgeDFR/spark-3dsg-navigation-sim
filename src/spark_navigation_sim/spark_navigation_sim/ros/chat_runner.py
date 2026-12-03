@@ -2,10 +2,12 @@
 
 import argparse
 import json
+import logging
 import os
 import signal
 import socket
 import subprocess
+import warnings
 from contextlib import contextmanager
 from itertools import chain
 from math import isfinite
@@ -15,6 +17,7 @@ from tempfile import TemporaryDirectory
 
 import rclpy
 import spark_dsg
+from neo4j.warnings import Neo4jWarning
 from omniplanner_msgs.msg import RegionPlanStatus
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -22,17 +25,17 @@ from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import String
 
 from ..adapters.dcist_messages import read_plan
-from ..domain.motion import STEP, Simulation
+from ..domain.motion import STEP
 from ..io.chat_goals import PlanApproval, validated_goal
-from ..io.diagnostics import export_diagnostics, show_log_tails
+from ..io.diagnostics import export_diagnostics
 from ..io.heracles_manipulation import manipulation_writer
 from ..io.results import RunRecorder
-from ..io.scenario_schema import InputError, load_scenario
+from ..io.scenario_schema import PATH_FOLLOWERS, SIMULATORS, InputError, load_scenario
 from .executor_node import ExecutorNode
 from .plan_output import action_target
 from .planner_runner import heracles_session, planner_session, receive_snapshot, sync_heracles, validate_plan
 from .processes import stop
-from .scenario_runner import interrupt
+from .scenario_runner import interrupt, new_simulation, require_physics, simulation_session
 from .visualization import add_arguments, visualized
 
 MAX_MESSAGE = 65536
@@ -144,7 +147,7 @@ class ChatSession:
                 return {"goal": goal, "message": "The goal is already satisfied."}
             return {"goal": goal, "message": f"No candidate ({status.status}). {status.reason}"[:4000]}
 
-        command = plans[0]
+        command = plans[0].command
         timing(command.plan_id, "planned")
         try:
             validate_plan(command, self.robot.sim.world.robot.name)
@@ -271,16 +274,33 @@ class ChatSession:
 
 
 @contextmanager
-def chat_client(command, credentials):
+def database_diagnostics(path):
+    logger = logging.getLogger("neo4j")
+    propagate = logger.propagate
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=Neo4jWarning)
+        handler = logging.FileHandler(path, encoding="utf-8")
+        logger.addHandler(handler)
+        logger.propagate = False
+        try:
+            yield
+        finally:
+            logger.propagate = propagate
+            logger.removeHandler(handler)
+            handler.close()
+
+
+@contextmanager
+def chat_client(command, credentials, log_path):
     receiver, sender = socket.socketpair()
-    with receiver, sender:
+    with receiver, sender, log_path.open("w", encoding="utf-8") as log:
         pythonpath = os.pathsep.join((
             "/opt/heracles-agents/src", "/opt/heracles", "/opt/heracles-python",
             "/opt/spark_graph_ws/install/lib/python3.12/site-packages",
         ))
         process = subprocess.Popen([
             *command, "--fd", str(sender.fileno()),
-        ], pass_fds=(sender.fileno(),), start_new_session=True,
+        ], pass_fds=(sender.fileno(),), start_new_session=True, stderr=log,
             env={**os.environ, **credentials, "PYTHONPATH": pythonpath})
         sender.close()
         try:
@@ -294,6 +314,7 @@ def run(scenario, options, command, credentials):
     executor = SingleThreadedExecutor()
     robot = driver = None
     try:
+        sim = new_simulation(scenario)
         with TemporaryDirectory(prefix="chat-") as temp:
             scratch = Path(temp)
             recorder = RunRecorder(options.output, Path.cwd(), scenario, scratch=scratch, chat=True)
@@ -301,15 +322,18 @@ def run(scenario, options, command, credentials):
                 "scenario_outcome": "ERROR", "mission_completion_success": False,
                 "terminal_status": None, "reason": "chat_startup_failed",
             }
-            sim = Simulation(scenario.world, scenario.events)
             recorder.pose(sim)
             try:
                 robot = ExecutorNode(sim, record_pose=recorder.pose, accept_commands=False)
                 driver = Node("chat", namespace=robot.get_namespace())
                 executor.add_node(robot)
                 executor.add_node(driver)
-                with heracles_session(scenario, recorder.directory, lambda: None,
-                                      logs=scratch / "logs", chat=True) as (topic, check_graph):
+                with (
+                    database_diagnostics(scratch / "logs" / "neo4j.log"),
+                    heracles_session(scenario, recorder.directory, lambda: None,
+                                      logs=scratch / "logs", chat=True) as (topic, check_graph),
+                    simulation_session(scenario, sim, driver, executor, recorder.directory, scratch, check_graph),
+                ):
                     graph_id = topic.rsplit("graph_", 1)[-1]
                     recorder.update_metadata(heracles_topic=topic, heracles_run_id=graph_id,
                                              manipulation_graph="write_back")
@@ -322,7 +346,9 @@ def run(scenario, options, command, credentials):
                                 with manipulation_writer(scenario.graph, scenario.world.robot.name) as writer:
                                     sim.commit_manipulation = writer
                                     try:
-                                        with chat_client(command, credentials) as (channel, process):
+                                        with chat_client(command, credentials, scratch / "logs" / "chat.log") as (
+                                            channel, process,
+                                        ):
                                             session.serve(channel, process, planner)
                                             if process.wait(timeout=3) != 0:
                                                 raise RuntimeError("Chat exited with an error")
@@ -333,7 +359,6 @@ def run(scenario, options, command, credentials):
                         session_outcome = session.outcome
             except Exception as error:
                 session_outcome["reason"] = str(error)
-                show_log_tails(scratch)
                 raise
             finally:
                 recorder.close(sim, session_outcome)
@@ -351,6 +376,9 @@ def run(scenario, options, command, credentials):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scene", type=Path, help="scenario YAML providing scene and initial state")
+    parser.add_argument("--simulator", choices=SIMULATORS, default="minimalist")
+    parser.add_argument("--path-follower", choices=PATH_FOLLOWERS)
+    parser.add_argument("--smoothness", type=float)
     parser.add_argument("--agent-config", type=Path, default=Path("config/chat/agent_config.yaml"))
     parser.add_argument("--output", type=Path, default=Path("/home/spark/output"))
     add_arguments(parser)
@@ -365,9 +393,14 @@ def main(argv=None):
     if not os.environ.get("DISPLAY"):
         parser.error("Chat requires DISPLAY and a readable Xauthority file for RViz")
     if not os.environ.get("HERACLES_NEO4J_URI"):
-        parser.error("Use make chat to start the chat Neo4j sidecar")
+        parser.error("Use make chat to start the chat services")
     try:
-        scenario = load_scenario(options.scene, visualization="rviz", simulator="minimalist", chat=True)
+        scenario = load_scenario(
+            options.scene, visualization="rviz", simulator=options.simulator, chat=True,
+            path_follower=options.path_follower, smoothness=options.smoothness,
+        )
+        if scenario.settings.simulator == "physics":
+            require_physics("make build-chat SIMULATOR=physics")
     except (InputError, OSError) as error:
         parser.error(str(error))
     command = [
@@ -381,8 +414,8 @@ def main(argv=None):
         return 0
     except KeyboardInterrupt:
         return 130
-    except Exception as error:
-        print(f"Chat error: {error}", flush=True)
+    except Exception:
+        print("Chat session failed. See the run results for details.", flush=True)
         return 2
     finally:
         for sig, handler in handlers.items():

@@ -14,20 +14,23 @@ run_service = $(COMPOSE) $(2) $(call compose_profile,$(1)) run --rm -T --pull ne
 RUN_CORE = $(call run_service,core,,--no-deps)
 DESKTOP = $(if $(filter none,$(VISUALIZATION)),,$(if $(DISPLAY),$(wildcard $(or $(XAUTHORITY),$(HOME)/.Xauthority))))
 RUN_SCENARIO = $(call run_service,$(PROFILE),$(if $(DESKTOP),-f compose.yaml -f docker/compose.visualization.yaml))
+FOLLOWER_ARGS = $(if $(PATH_FOLLOWER),--path-follower "$(PATH_FOLLOWER)") $(if $(SMOOTHNESS),--smoothness "$(SMOOTHNESS)")
 SCENARIO_ARGS = $(if $(VISUALIZATION),--visualization "$(VISUALIZATION)") $(if $(SIMULATOR),--simulator "$(SIMULATOR)") $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)") \
-	$(if $(PATH_FOLLOWER),--path-follower "$(PATH_FOLLOWER)") $(if $(SMOOTHNESS),--smoothness "$(SMOOTHNESS)") \
+	$(FOLLOWER_ARGS) \
 	$(if $(PHYSICS_CONFIG),--physics-config "$(PHYSICS_CONFIG)")
 CHAT_AGENT_CONFIG ?= config/chat/agent_config.yaml
 CHAT_ROS_DOMAIN_ID ?= 43
 CHAT_BOLT_PORT ?= 17688
 CHAT_SCENE = $(or $(if $(filter command line environment,$(origin SCENARIO)),$(SCENARIO)),scenarios/chat/office.yaml)
+CHAT_SIMULATOR = $(or $(SIMULATOR),minimalist)
+CHAT_PROFILE = $(if $(filter physics,$(CHAT_SIMULATOR)),full,$(PROFILE))
 CHAT_COMPOSE = HERACLES_BOLT_PORT="$(CHAT_BOLT_PORT)" ROS_DOMAIN_ID="$(CHAT_ROS_DOMAIN_ID)" \
 	$(COMPOSE) -p spark-chat -f compose.yaml -f docker/compose.chat.yaml
 EDITOR_SCENARIO = $(if $(filter command line environment,$(origin SCENARIO)),$(SCENARIO))
 INTEGRATION_PROFILE = $(if $(filter physics,$(TEST_SUITE)),full,$(PROFILE))
 INTEGRATION_SUITES = $(if $(filter all,$(TEST_SUITE)),tests/graph tests/planner $(if $(filter full,$(INTEGRATION_PROFILE)),tests/physics),tests/$(TEST_SUITE))
 
-.PHONY: build-chat chat clean-chat help check-compose build test smoke run edit-scenario validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-graph lock-dependencies clean core-only check-profile
+.PHONY: build-chat chat clean-chat help check-compose build test smoke run edit-scenario validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-graph lock-dependencies clean core-only check-profile check-chat
 
 help: ## Show available commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -38,10 +41,13 @@ core-only:
 check-profile:
 	@[[ "$(PROFILE)" =~ ^(core|full)$$ ]] || { echo "Use PROFILE=core or PROFILE=full" >&2; exit 2; }
 
+check-chat: check-profile
+	@[[ "$(CHAT_SIMULATOR)" =~ ^(minimalist|physics)$$ ]] || { echo "Use SIMULATOR=minimalist or SIMULATOR=physics for chat" >&2; exit 2; }
+
 check-compose: ## Validate headless, desktop, and chat Compose configurations
 	@$(COMPOSE) --profile full config --quiet
 	@$(COMPOSE) -f compose.yaml -f docker/compose.visualization.yaml --profile full config --quiet
-	@$(CHAT_COMPOSE) -f docker/compose.visualization.yaml config --quiet
+	@$(CHAT_COMPOSE) -f docker/compose.visualization.yaml --profile full config --quiet
 
 build: check-profile ## Build PROFILE=core or PROFILE=full
 	@$(COMPOSE) $(call compose_profile,$(PROFILE)) build $(PROFILE)
@@ -56,18 +62,18 @@ smoke: core-only ## Run the shared scripted validation missions on the minimalis
 run: check-profile ## Open SCENARIO in RViz by default. Set VISUALIZATION=none for headless runs
 	@$(RUN_SCENARIO) bash scripts/shell/run_scenario.sh "$(SCENARIO)" $(SCENARIO_ARGS)
 
-build-chat: core-only ## Build the chat interface image
-	@$(CHAT_COMPOSE) build core
+build-chat: check-chat ## Build chat for SIMULATOR=minimalist (default) or physics
+	@$(CHAT_COMPOSE) $(call compose_profile,$(CHAT_PROFILE)) build $(CHAT_PROFILE)
 	@$(CHAT_COMPOSE) pull --policy missing heracles-db
 
-chat: core-only ## Start the chat interface and RViz with CHAT_AGENT_CONFIG=<YAML path>
+chat: check-chat ## Start chat and RViz with SIMULATOR=minimalist (default) or physics
 	@test -n "$(DISPLAY)" -a -f "$(or $(XAUTHORITY),$(HOME)/.Xauthority)" || { echo "The chat interface requires DISPLAY and an Xauthority file. See the README RViz setup." >&2; exit 2; }
-	@$(CHAT_COMPOSE) -f docker/compose.visualization.yaml run --rm --pull never --name spark-chat-session core \
+	@$(CHAT_COMPOSE) -f docker/compose.visualization.yaml $(call compose_profile,$(CHAT_PROFILE)) run --rm --pull never --name spark-chat-session $(CHAT_PROFILE) \
 		python3 -m spark_navigation_sim.ros.chat_runner "$(patsubst output/%,/home/spark/output/%,$(CHAT_SCENE))" --agent-config "$(CHAT_AGENT_CONFIG)" \
-		$(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
+		--simulator "$(CHAT_SIMULATOR)" $(FOLLOWER_ARGS) $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
 
 clean-chat: ## Stop the chat Neo4j sidecar and keep session results
-	@$(CHAT_COMPOSE) down
+	@$(CHAT_COMPOSE) --profile full down
 
 edit-scenario: core-only ## Open the RViz scenario editor with DSG=<container path> or SCENARIO=<path>
 	@test -n "$(DSG)$(EDITOR_SCENARIO)" && ! { test -n "$(DSG)" && test -n "$(EDITOR_SCENARIO)"; } || { echo "Set either DSG=<container path> or SCENARIO=<path>." >&2; exit 2; }

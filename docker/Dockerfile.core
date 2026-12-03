@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1.7
+ARG CHAT_BASE=core
 FROM ros:jazzy-ros-core-noble AS base
 ENV ROS_MSGS_WS=/opt/spark_msgs_ws \
     ROS_WS=/opt/spark_nav_ws \
@@ -237,21 +238,7 @@ COPY scripts/shell/bootstrap_dependencies.sh /tmp/bootstrap_dependencies.sh
 COPY dependencies/chat/sources.lock.repos /tmp/chat.lock.repos
 RUN bash /tmp/bootstrap_dependencies.sh /chat-src /tmp/chat.lock.repos
 
-# Optional chat image. The simulator and its planner keep their existing Python environment.
-FROM core AS chat
-USER root
-COPY dependencies/chat/requirements.txt /tmp/chat.requirements.txt
-# Keep the inherited planner site-packages out of chat dependency resolution.
-RUN env -u PYTHONPATH python3 -m venv --system-site-packages /opt/chat-env \
-    && env -u PYTHONPATH /opt/chat-env/bin/python -m pip install \
-         --no-cache-dir --only-binary=:all: -r /tmp/chat.requirements.txt
-COPY --from=chat-source /chat-src/heracles_agents/src /opt/heracles-agents/src
-COPY --from=chat-source /chat-src/heracles_agents/LICENSE /opt/heracles-agents/LICENSE
-USER spark
-RUN PYTHONPATH=/opt/heracles-agents/src:/opt/heracles:/opt/heracles-python:/opt/spark_graph_ws/install/lib/python3.12/site-packages \
-    /opt/chat-env/bin/python -m pytest -p no:cacheprovider -q tests/chat/test_simulator_chat.py
-
-FROM physics-dependencies AS full
+FROM physics-dependencies AS full-runtime
 COPY --from=champ-builder /opt/spark_champ /opt/spark_champ
 COPY --from=champ-builder /champ-src/libchamp/LICENSE /usr/share/doc/libchamp/LICENSE
 COPY --from=champ-builder /champ-src/libchamp/geometry/geometry.h /usr/share/doc/libchamp/geometry.h
@@ -268,3 +255,19 @@ RUN bash /usr/local/bin/spark-ros-entrypoint ros2 pkg prefix gz_ros2_control \
     && bash /usr/local/bin/spark-ros-entrypoint ros2 run xacro xacro \
          "${VISUALIZATION_WS}/install/share/spot_description/urdf/spot.urdf.xacro" arm:=true >/dev/null
 COPY --link . ${SIM_ROOT}
+
+# Optional chat image. The simulator and its planner keep their existing Python environment.
+FROM ${CHAT_BASE} AS chat
+USER root
+COPY dependencies/chat/requirements.txt /tmp/chat.requirements.txt
+# Keep the inherited planner site-packages out of chat dependency resolution.
+RUN env -u PYTHONPATH python3 -m venv --system-site-packages /opt/chat-env \
+    && env -u PYTHONPATH /opt/chat-env/bin/python -m pip install \
+         --no-cache-dir --only-binary=:all: -r /tmp/chat.requirements.txt
+COPY --from=chat-source /chat-src/heracles_agents/src /opt/heracles-agents/src
+COPY --from=chat-source /chat-src/heracles_agents/LICENSE /opt/heracles-agents/LICENSE
+USER spark
+RUN PYTHONPATH=/opt/heracles-agents/src:/opt/heracles:/opt/heracles-python:/opt/spark_graph_ws/install/lib/python3.12/site-packages \
+    /opt/chat-env/bin/python -m pytest -p no:cacheprovider -q tests/chat/test_simulator_chat.py
+
+FROM full-runtime AS full

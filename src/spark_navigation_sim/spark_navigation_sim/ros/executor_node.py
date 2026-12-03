@@ -176,7 +176,8 @@ def main(args=None):
         parser.error(str(error))
     rclpy.init(args=ros_args)
     try:
-        node = ExecutorNode(Simulation(scenario.world, scenario.events))
+        node = ExecutorNode(Simulation(scenario.world, scenario.events, path_follower=scenario.settings.path_follower,
+                                       smoothness=scenario.settings.smoothness))
         try:
             rclpy.spin(node)
         except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):

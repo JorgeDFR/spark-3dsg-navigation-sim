@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 import socket
 from contextlib import nullcontext
@@ -24,6 +25,7 @@ from heracles_agents.tool_calling.tool_description import FunctionParameter, Too
 from heracles_agents.tools.cypher_query_tool import bind_query_db, cypher_tool
 
 MAX_MESSAGE = 65536
+LOG = logging.getLogger(__name__)
 
 
 class ChatTable(TableElement):
@@ -283,9 +285,15 @@ def load_agent(chat, path):
         def query_scene(cypher_string):
             chat.progress("Checking the scene…")
             try:
-                return run_query(cypher_string)
+                result = run_query(cypher_string)
+                if getattr(result, "executable", True):
+                    return result
+                LOG.warning("Scene query failed: %s", result.error)
+            except Exception:
+                LOG.exception("Scene query failed")
             finally:
                 chat.progress("Preparing reply…")
+            return "Scene query failed. Try a simpler read-only query."
 
         query.function = query_scene
     return agent

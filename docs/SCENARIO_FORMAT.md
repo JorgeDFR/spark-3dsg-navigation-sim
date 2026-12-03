@@ -56,7 +56,7 @@ Added goals stay marked in lavender across tabs with compact labels such as `vis
 | `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
 | `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
-| `path_follower` | `waypoint` (default), `bezier`, or `bspline`. The two spline modes require the physics simulator. Override with `PATH_FOLLOWER`. |
+| `path_follower` | `waypoint` (default), `bezier`, or `bspline`. Override with `PATH_FOLLOWER`. |
 | `smoothness` | Requested smoothing from 0 to 1, inclusive. Use 0 for ordinary waypoint following or 1 for the strongest candidate. The spline default is 0.5. Clearance can reduce the applied strength. Override with `SMOOTHNESS`. |
 | `events` | Optional timed obstacle placements and removals. |
 | `replanning` | Optional Boolean for PDDL scenarios. Set to `true` to repair an interrupted plan. |
@@ -97,7 +97,9 @@ Start from the [Office chat scenario](../scenarios/chat/office.yaml). Set the sc
 make chat SCENARIO=scenarios/chat/my_scene.yaml
 ```
 
-You can also pass an existing mission to use its scene, starting state, and events. The chat interface obtains goals from the conversation and keeps the current robot pose and task state between approved plans. It uses the minimalist simulator, commits successful manipulation to the session graph, and asks for approval again whenever you request a new plan. [Launch the chat interface and review plans](../README.md#chat-interface-in-rviz)
+Set `path_follower` and `smoothness` in the scenario or override them with `PATH_FOLLOWER` and `SMOOTHNESS` when launching chat.
+
+You can also pass an existing mission to use its scene, starting state, and events. Select Gazebo at launch with `SIMULATOR=physics`. The chat interface obtains goals from the conversation, keeps the current robot pose and task state between approved plans, and writes successful manipulation to the session graph. [Launch the chat interface and review plans](../README.md#chat-interface-in-rviz)
 
 ## Set a planning goal
 

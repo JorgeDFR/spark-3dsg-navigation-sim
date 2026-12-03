@@ -1,4 +1,4 @@
-# Spark 3D Scene Graph Navigation Simulator
+# [Spark 3D Scene Graph Navigation Simulator](https://github.com/JorgeDFR/spark-3dsg-navigation-sim)
 
 Run scripted robot missions, plan from a PDDL goal, or give instructions in a chat interface using a saved Spark-DSG scene graph. Watch the robot in RViz or run headlessly and inspect the recorded results.
 
@@ -78,11 +78,6 @@ Once the default Office scene opens in RViz, enter these prompts in the same cha
 | `The one closest to the cabinet. When I said left side I meant left side of the cabinet.` | The planner previews a route to pick up the cabinet and place it near the bench. |
 | `/accept` | After you review the route in RViz, the robot executes it. The terminal reports the placement result. |
 
-Review each candidate in RViz before accepting it. The robot stays at its current pose while you review. If execution stops on a blocked path, ask for another plan and review the new candidate. Successful picks and placements update the session's graph. Your prompts and returned graph context are sent to the model provider configured for the session.
-
-Scene answers use Markdown and stay in terminal scrollback. A review panel shows candidate actions and approval commands. If planning produces no candidate, the terminal shows the planner's result for the attempted goal. Solver timings are saved in `planning_timings.jsonl` in the session's results directory.
-
-Enter `/quit` or close RViz to finish. The terminal prints the session's results directory. Run `make clean-chat` to stop its Neo4j sidecar.
 
 ## Create and edit scenarios in RViz
 
@@ -120,7 +115,7 @@ Spot uses CHAMP for walking. During low picks and placements, it crouches before
 
 Use the [short motion scenarios](docs/VALIDATION.md#run-a-short-motion-scenario) to watch Spot turn in place or carry an object between stations at two reach heights.
 
-Try the [optional spline follower](docs/VALIDATION.md#compare-waypoint-and-spline-following) on a longer route with `PATH_FOLLOWER=bezier SMOOTHNESS=0.5`.
+Try a spline follower in either simulator with `PATH_FOLLOWER=bezier SMOOTHNESS=0.5`. [Compare waypoint and spline following](docs/VALIDATION.md#compare-waypoint-and-spline-following)
 
 Spot's [physics speed limits](config/physics/spot.yaml) apply to all Gazebo followers. Use [a separate limits file](docs/VALIDATION.md#test-higher-physics-speeds) to compare speeds on the same scenario.
 

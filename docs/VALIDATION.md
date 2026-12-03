@@ -20,7 +20,14 @@ make test
 make test-integration TEST_SUITE=planner
 ```
 
-The planner suite checks object highlights from a fresh graph snapshot. It also uses a headless chat session to reject a candidate and a stale approval, then checks that only the accepted candidate moves the robot. For the live check, follow the cabinet-and-bench demo. Confirm that RViz draws the bounding box and the route while the robot stays idle. Accept the route and verify the placement result. [Chat interface setup and demo](../README.md#chat-interface-in-rviz)
+The planner suite checks object highlights from a fresh graph snapshot. Its headless chat test rejects a candidate and a stale approval, then executes two approved plans in the same session. To run that test with Gazebo as well, build the full image and rerun the planner suite.
+
+```bash
+make build PROFILE=full
+make test-integration PROFILE=full TEST_SUITE=planner
+```
+
+For the live check, follow the cabinet-and-bench demo. Confirm that RViz draws the bounding box and route while the robot stays idle. In a physics session, try approving a pickup and a placement in separate turns to see Spot carry the virtual object between plans. After closing chat, look for `gazebo/feedback.json` in the printed run directory. [Chat interface setup and demo](../README.md#chat-interface-in-rviz)
 
 ## Check the RViz Scenario Editor
 
@@ -89,15 +96,19 @@ Add `VISUALIZATION=none` for a headless run. In either backend, `result.json` sh
 
 ## Compare waypoint and spline following
 
+Run the same loop in minimalist with each follower.
+
 ```bash
-make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml
-make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml PATH_FOLLOWER=bezier SMOOTHNESS=0.5
-make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml PATH_FOLLOWER=bspline SMOOTHNESS=1.0
+make run SCENARIO=scenarios/validation/spline_loop.yaml PATH_FOLLOWER=waypoint
+make run SCENARIO=scenarios/validation/spline_loop.yaml PATH_FOLLOWER=bezier SMOOTHNESS=0.5
+make run SCENARIO=scenarios/validation/spline_loop.yaml PATH_FOLLOWER=bspline SMOOTHNESS=1.0
 ```
+
+Add `PROFILE=full SIMULATOR=physics` to repeat the runs in Gazebo.
 
 The loop has nine points in one `FOLLOW` action. **Bézier** rounds each eligible group of three consecutive waypoints. The two neighboring segment midpoints are fixed endpoints, and higher values move the inner controls away from the original corner toward those endpoints. **B-spline** fits one clamped cubic through the action's range. Increasing strength moves its control polygon from an interpolating fit toward the input waypoint polygon. Both modes preserve the action's exact goal and final settling. `SMOOTHNESS=0` uses ordinary waypoint following.
 
-Compare elapsed simulation time in `metrics.json` and check `spline_turns_completed` in `gazebo/feedback.json`. The counter records individual Bézier turns or one completed B-spline per action. For RViz, omit `VISUALIZATION=none`. **Plan and task state** draws the selected reference and updates the active line as the robot advances.
+Compare elapsed simulation time in `metrics.json` and trajectories in `robot_poses.csv`. The RViz **Plan and task state** display draws the selected reference and updates the active line as the robot advances. In Gazebo, `spline_turns_completed` in `gazebo/feedback.json` records individual Bézier turns or one completed B-spline per action.
 
 ## Test higher physics speeds
 

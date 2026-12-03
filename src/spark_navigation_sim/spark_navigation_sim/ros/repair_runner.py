@@ -8,6 +8,7 @@ from spark_dsg import NodeSymbol
 
 from ..adapters.dcist_messages import read_plan
 from ..domain.motion import STEP
+from ..domain.planner_path import completed_source_actions
 from .executor_node import RESULT_QOS
 from .planner_runner import planner_session, validate_plan
 
@@ -62,7 +63,8 @@ def run_repair_mission(scenario, robot, node, publisher, recorder, check_running
                 report_timing(None, status.status)
                 return outcome(scenario, status.status == RegionPlanStatus.SATISFIED, status.status)
 
-            command = plans.pop(0)
+            prepared = plans.pop(0)
+            command = prepared.command
             report_timing(command.plan_id, "planned")
             validate_plan(command, sim.world.robot.name)
             plan = read_plan(command, sim.world.frame)
@@ -109,9 +111,11 @@ def run_repair_mission(scenario, robot, node, publisher, recorder, check_running
             sim.cancel("replanning")
             robot.publish_results()
             old_plan_id = plan.plan_id
-            prefix = sum(result.plan_id == plan.plan_id and result.status == "SUCCESS" for result in sim.results)
-            partial = next((result for result in sim.results
-                            if result.plan_id == plan.plan_id and result.status != "SUCCESS"), None)
+            plan_results = [result for result in sim.results if result.plan_id == plan.plan_id]
+            partial = next((result for result in plan_results if result.status != "SUCCESS"), None)
+            completed = sum(result.status == "SUCCESS" for result in plan_results)
+            prefix = completed_source_actions(prepared.waypoint_counts, completed,
+                                              len(partial.reached) if partial is not None else 0)
             reached = [graph_symbol(scenario, name) for name, point in sim.world.waypoints.items()
                        if partial is not None and point in partial.reached]
             blocked = [(graph_symbol(scenario, left), graph_symbol(scenario, right))

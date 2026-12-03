@@ -3,6 +3,7 @@
 import json
 import subprocess
 from itertools import pairwise
+from math import dist
 from pathlib import Path
 
 import pytest
@@ -63,9 +64,11 @@ def test_pddl_scenario_uses_the_overridden_robot_start(tmp_path):
     result = json.loads((directory / "result.json").read_text())
     assert result["mission_completion_success"] is True
     plan = json.loads((directory / "compiled_plan.json").read_text())
-    assert all(action["kind"] == "FOLLOW" for action in plan["actions"])
-    assert plan["actions"][0]["points"][-1] == [1, 1]
-    assert plan["actions"][-1]["points"][-1] == [1, 0]
+    follow, = plan["actions"]
+    assert follow["kind"] == "FOLLOW"
+    assert follow["points"][-2:] == [[1, 1], [1, 0]]
+    row, = read_rows(directory, "executed_actions.jsonl")
+    assert row["reached"][-2:] == [[1, 1], [1, 0]]
     metrics = json.loads((directory / "metrics.json").read_text())
     assert metrics["distance_traveled_m"] == pytest.approx(2)
     assert metrics["goal_position_error_m"] == 0
@@ -361,7 +364,8 @@ def test_chat_highlights_an_object_from_a_fresh_graph_snapshot(monkeypatch):
     assert len(set(segments)) == 8
 
 
-def test_chat_rejects_one_candidate_and_executes_only_the_approved_plan(tmp_path):
+@pytest.mark.parametrize("simulator", ["minimalist", pytest.param("physics", marks=pytest.mark.physics)])
+def test_chat_executes_only_approved_plans_across_turns(tmp_path, simulator):
     import sys
     from types import SimpleNamespace
 
@@ -377,7 +381,7 @@ def test_chat_rejects_one_candidate_and_executes_only_the_approved_plan(tmp_path
         "world": str(ROOT / "tests/fixtures/worlds/office_loop.yaml"),
         "dsg": dsg.name,
         "initial_state": {"robot_pose": {"x": 0, "y": 1, "yaw": 0}},
-        "max_duration_s": 12,
+        "max_duration_s": 30,
     }))
     client = tmp_path / "client.py"
     client.write_text("""
@@ -395,16 +399,34 @@ with socket.socket(fileno=int(sys.argv[-1])) as client, client.makefile("rwb") a
     assert "already awaiting" in ask("propose", goal="(at-place p2)")["message"]
     assert "no longer" in ask("accept", plan_id="stale")["message"]
     assert "rejected" in ask("reject", plan_id=candidate)["message"]
-    candidate = ask("propose", goal="(at-place p2)")["plan_id"]
-    assert "SUCCESS" in ask("accept", plan_id=candidate)["message"]
-    assert "already satisfied" in ask("propose", goal="(at-place p2)")["message"]
+    candidate = ask("propose", goal="(and (visited-place p2) (at-place p1))")
+    assert candidate["preview"].count("Navigate") == 1
+    reply = ask("accept", plan_id=candidate["plan_id"])
+    assert "SUCCESS" in reply["message"], reply
+    if sys.argv[1] == "minimalist":
+        # Gazebo can finish within tolerance without being exactly on the graph node.
+        reply = ask("propose", goal="(at-place p1)")
+        assert "already satisfied" in reply["message"], reply
+    candidate = ask("propose", goal="(at-place p0)")["plan_id"]
+    reply = ask("accept", plan_id=candidate)
+    assert "SUCCESS" in reply["message"], reply
 """)
-    scene = load_scenario(path, visualization="none", simulator="minimalist", chat=True)
-    run(scene, SimpleNamespace(output=tmp_path), [sys.executable, str(client)], {})
+    scene = load_scenario(path, visualization="none", simulator=simulator, chat=True)
+    run(scene, SimpleNamespace(output=tmp_path), [sys.executable, str(client), simulator], {})
     directory, = (tmp_path / "runs").iterdir()
     metrics = json.loads((directory / "metrics.json").read_text())
-    assert metrics["plan_count"] == 1
-    assert metrics["distance_traveled_m"] == pytest.approx(1)
-    plan = json.loads((directory / "compiled_plan.json").read_text())
-    assert plan["actions"][-1]["points"][-1] == [1, 1]
-    assert all(row["plan_id"] == plan["plan_id"] for row in read_rows(directory, "executed_actions.jsonl"))
+    assert metrics["plan_count"] == 2
+    plans = read_rows(directory, "compiled_plans.jsonl")
+    assert [plan["actions"][-1]["points"][-1] for plan in plans] == [[1, 0], [0, 0]]
+    assert plans[0]["actions"][0]["points"][-2:] == [[1, 1], [1, 0]]
+    rows = read_rows(directory, "executed_actions.jsonl")
+    assert {row["plan_id"] for row in rows} == {plan["plan_id"] for plan in plans}
+    assert all(row["status"] == "SUCCESS" for row in rows)
+    if simulator == "physics":
+        feedback = json.loads((directory / "gazebo" / "feedback.json").read_text())
+        assert feedback["odom_samples"] > 10
+        second_start = plans[1]["actions"][0]["points"][0]
+        assert dist(second_start, LOOP_POINTS[1]) <= metrics["waypoint_tolerance_m"]
+        assert metrics["goal_position_error_m"] <= metrics["waypoint_tolerance_m"]
+    else:
+        assert metrics["distance_traveled_m"] == pytest.approx(3)

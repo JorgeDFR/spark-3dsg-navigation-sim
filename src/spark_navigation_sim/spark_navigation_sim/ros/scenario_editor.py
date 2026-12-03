@@ -535,9 +535,10 @@ def planner_probe(path):
 
                 wait(lambda: plans or terminal(), 80, "goal check")
                 if plans:
-                    validate_plan(plans[0], scenario.world.robot.name)
-                    timing(plans[0].plan_id, "planned")
-                    result = f"Planner compiled {len(plans[0].actions)} actions"
+                    command = plans[0].command
+                    validate_plan(command, scenario.world.robot.name)
+                    timing(command.plan_id, "planned")
+                    result = f"Planner compiled {len(command.actions)} actions"
                 else:
                     status = terminal()
                     timing(None, status.status)

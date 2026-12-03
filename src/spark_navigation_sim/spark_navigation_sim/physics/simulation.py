@@ -1,15 +1,13 @@
 """Translate DCIST actions to objectives evaluated against Gazebo feedback."""
 
-from bisect import bisect_right
 from copy import copy
-from dataclasses import replace
-from math import atan2, cos, dist, inf, isfinite, sin
+from math import atan2, cos, dist, isfinite, sin
 
 from ..domain.motion import STEP, Simulation, normalize
 from ..domain.world import EPSILON
 from .gait import BODY_HEIGHT
 from .limits import load_physics_limits
-from .spline import LOOKAHEAD, bspline_path, corridor_contains_segment, project, rounded_turn
+from ..domain.spline import LOOKAHEAD, corridor_contains_segment, project
 
 
 class GazeboSimulation(Simulation):
@@ -17,12 +15,9 @@ class GazeboSimulation(Simulation):
 
     def __init__(self, world, events, *, smoothness=0.0, path_follower="bezier", speed_limits=None):
         self.manipulation = None
-        self.smoothness = smoothness
-        self.path_follower = path_follower
-        self.spline_turns_completed = 0
         self.speed_limits = (speed_limits or load_physics_limits()).capped_by(world.robot)
         self.peak_linear_speed = self.peak_angular_speed = 0.0
-        super().__init__(world, events)
+        super().__init__(world, events, path_follower=path_follower, smoothness=smoothness)
         self.motion_goal = None
         self.controller = None
         self.final_body_transform = None
@@ -99,10 +94,6 @@ class GazeboSimulation(Simulation):
         self.settle_pose = None
         self.segment_heading = None
         self.progress_pose = None
-        self.turn = None
-        self.bspline = None
-        self.bspline_rejected = False
-        self.skipped_turn = None
         self.motion_speed = None
 
     def _validate(self, action):
@@ -223,12 +214,6 @@ class GazeboSimulation(Simulation):
             if self.waypoint == len(action.points):
                 self._complete("SUCCESS", "waypoints_reached")
 
-    def _blocked(self, edge=None):
-        self.prevented += 1
-        self.stopped_tick = self.tick
-        self.disturbance_tick = self.edge_blocked_at.get(edge)
-        self.fail("blocked_path")
-
     def _check_progress(self, remaining):
         if self.progress_pose is None or remaining <= self.progress_pose[0] - 0.03:
             self.progress_pose = remaining, self.odom_time
@@ -236,33 +221,6 @@ class GazeboSimulation(Simulation):
             self.fail("gazebo_no_forward_progress")
             return False
         return True
-
-    @property
-    def spline_clearance(self):
-        certified = self.world.certified_clearance_radius
-        if certified is None:
-            return inf
-        return min(self.world.robot.tolerance, certified - self.world.robot.radius)
-
-    def _spline_elevation(self, point, segments):
-        def nearest(segment):
-            projected = project(point, *segment)
-            return dist(point, projected), projected, segment
-
-        _, projected, (start, end) = min(map(nearest, segments), key=lambda candidate: candidate[0])
-        fraction = dist(start, projected) / dist(start, end)
-        low, high = self.world.elevation(start), self.world.elevation(end)
-        return low + fraction * (high - low)
-
-    def _planned_bspline(self, action):
-        points = action.points
-        edges = [self.world.adjacent_segment(a, b) if a != b else None for a, b in zip(points, points[1:])]
-        if None in edges or any(edge in self.world.blocked for edge in edges):
-            return None
-        heights = [self.world.elevation(point) for point in points]
-        if isfinite(self.spline_clearance) and max(heights) - min(heights) > EPSILON:
-            return None
-        return bspline_path(points, self.smoothness, self.spline_clearance)
 
     def _follow_bspline(self, action):
         if self.waypoint == 0 or self.bspline_rejected:
@@ -311,68 +269,14 @@ class GazeboSimulation(Simulation):
         return True
 
     def _check_spline_command(self, target, segments, *, allow_fallback=False):
-        if self.world.obstacles:
-            start_xyz = (*self.point, self._spline_elevation(self.point, segments))
-            target_xyz = (*target, self._spline_elevation(target, segments))
-            if any(replace(box, expansion_m=max(box.expansion_m, self.world.robot.radius)).intersects(
-                start_xyz, target_xyz
-            ) for box in self.world.obstacles.values()):
-                self._blocked()
-                return False
+        if self._spline_obstacle_blocks(target, segments):
+            self._blocked()
+            return False
         if corridor_contains_segment(self.point, target, segments, self.spline_clearance):
             return True
         if not allow_fallback:
             self.fail("gazebo_left_spline_corridor")
         return False
-
-    def _planned_turn(self, action, i, incoming, outgoing):
-        if (incoming is None or outgoing is None
-                or incoming in self.world.blocked or outgoing in self.world.blocked):
-            return None
-        before, corner, after = action.points[i - 1:i + 2]
-        # A finite certificate only validates flat turns. Without a certificate,
-        # the spline uses the projected route elevation for display and obstacle checks.
-        heights = [self.world.elevation(p, e) for p, e in ((before, incoming), (corner, incoming),
-                                                         (after, outgoing))]
-        if isfinite(self.spline_clearance) and max(heights) - min(heights) > EPSILON:
-            return None
-        return rounded_turn(before, corner, after, self.smoothness, self.spline_clearance)
-
-    def follow_path(self, action, *, current=False):
-        if not self.smoothness:
-            return super().follow_path(action, current=current)
-        if self.path_follower == "bspline":
-            fit = self.bspline if current else None
-            if fit is None and not (current and self.bspline_rejected):
-                fit = self._planned_bspline(action)
-            if fit is None:
-                return super().follow_path(action, current=current)
-            spline, _ = fit
-            start = bisect_right(spline.lengths, spline.progress) if current and self.bspline else 0
-            segments = tuple(zip(action.points, action.points[1:]))
-            path = [(*xy, self._spline_elevation(xy, segments)) for xy in spline.samples[start:]]
-            return [(*self.point, self.elevation), *path] if current else path
-        first = self.waypoint if current else 0
-        path = [(*self.point, self.elevation)] if current else []
-        for i in range(first, len(action.points)):
-            corner = action.points[i]
-            turn = None
-            start = 0
-            if 0 < i < len(action.points) - 1:
-                before, after = action.points[i - 1], action.points[i + 1]
-                if current and i == first and self.turn is not None:
-                    turn = self.turn
-                    start = bisect_right(turn.lengths, turn.progress)
-                elif not (current and self.skipped_turn == i):
-                    incoming = self.world.adjacent_segment(before, corner) if before != corner else None
-                    outgoing = self.world.adjacent_segment(corner, after) if corner != after else None
-                    turn = self._planned_turn(action, i, incoming, outgoing)
-            if turn is None:
-                path.append((*corner, self.world.elevation(corner)))
-            else:
-                segments = ((before, corner), (corner, after))
-                path.extend((*xy, self._spline_elevation(xy, segments)) for xy in turn.samples[start:])
-        return path
 
     def _follow_spline(self, action, incoming):
         i = self.waypoint
@@ -422,8 +326,8 @@ class GazeboSimulation(Simulation):
         delta = tuple(value - current for value, current in zip(action.target[:2], self.point))
         angle = atan2(delta[1], delta[0]) if dist(self.point, action.target[:2]) > EPSILON else self.yaw
         if abs(normalize(angle - self.yaw)) > 0.10:
+            self.task_ticks = 0
             self.motion_goal = (None, angle)
             return
-        if action.object_id:
-            self.inspected.add(action.object_id)
-        self._complete("SUCCESS", "inspection_completed")
+        self.motion_goal = None
+        self._wait_for_gaze(action)

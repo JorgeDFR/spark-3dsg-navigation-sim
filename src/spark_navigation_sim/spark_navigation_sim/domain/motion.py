@@ -2,8 +2,11 @@
 
 from dataclasses import dataclass, replace
 from itertools import pairwise
-from math import atan2, dist, isfinite, pi, tau
+from bisect import bisect_right
+from copy import copy
+from math import atan2, dist, inf, isfinite, pi, tau
 
+from .spline import LOOKAHEAD, bspline_path, corridor_contains_segment, project, rounded_turn
 from .world import EPSILON, ObstacleEvent, World, XY, XYZ, on_segment
 
 STEP = 0.1
@@ -45,7 +48,11 @@ class Result:
 
 
 class Simulation:
-    def __init__(self, world: World, events: tuple[ObstacleEvent, ...] = ()):
+    def __init__(self, world: World, events: tuple[ObstacleEvent, ...] = (), *,
+                 path_follower="waypoint", smoothness=0.0):
+        self.path_follower = path_follower
+        self.smoothness = smoothness
+        self.spline_turns_completed = 0
         # Closures belong to this attempt, even when scenarios share the same layout.
         self.world = replace(world, obstacles=dict(world.obstacles))
         self.point = world.robot.initial
@@ -102,6 +109,9 @@ class Simulation:
         self.reached: list[XY] = []
         self.validated = False
         self.route = []
+        self.turn = self.bspline = None
+        self.bspline_rejected = False
+        self.skipped_turn = None
 
     def _complete(self, status: str, detail: str) -> None:
         plan = self.active
@@ -172,13 +182,108 @@ class Simulation:
 
     @property
     def elevation(self) -> float:
+        if self.smoothness and self.occupied_edge is not None:
+            point = project(self.point, *(self.world.waypoints[name] for name in self.occupied_edge))
+            return self.world.elevation(point, self.occupied_edge)
         return self.world.elevation(self.point, self.occupied_edge)
 
     @property
     def held_object_position(self):
         return (*self.point, self.elevation + 0.65)
 
+    def _blocked(self, edge=None):
+        self.prevented += 1
+        self.stopped_tick = self.tick
+        self.disturbance_tick = self.edge_blocked_at.get(edge)
+        self.fail("blocked_path")
+
+    @property
+    def spline_clearance(self):
+        certified = self.world.certified_clearance_radius
+        if certified is None:
+            return inf
+        return min(self.world.robot.tolerance, certified - self.world.robot.radius)
+
+    def _spline_elevation(self, point, segments):
+        def nearest(segment):
+            projected = project(point, *segment)
+            return dist(point, projected), projected, segment
+
+        _, projected, (start, end) = min(map(nearest, segments), key=lambda candidate: candidate[0])
+        fraction = dist(start, projected) / dist(start, end)
+        low, high = self.world.elevation(start), self.world.elevation(end)
+        return low + fraction * (high - low)
+
+    def _planned_bspline(self, action):
+        points = action.points
+        edges = [self.world.adjacent_segment(a, b) if a != b else None for a, b in zip(points, points[1:])]
+        if None in edges or any(edge in self.world.blocked for edge in edges):
+            return None
+        heights = [self.world.elevation(point) for point in points]
+        if isfinite(self.spline_clearance) and max(heights) - min(heights) > EPSILON:
+            return None
+        return bspline_path(points, self.smoothness, self.spline_clearance)
+
+    def _spline_obstacle_blocks(self, target, segments):
+        if self.world.obstacles:
+            start_xyz = (*self.point, self._spline_elevation(self.point, segments))
+            target_xyz = (*target, self._spline_elevation(target, segments))
+            if any(replace(box, expansion_m=max(box.expansion_m, self.world.robot.radius)).intersects(
+                start_xyz, target_xyz
+            ) for box in self.world.obstacles.values()):
+                return True
+        return False
+
+    def _planned_turn(self, action, i, incoming, outgoing):
+        if (incoming is None or outgoing is None
+                or incoming in self.world.blocked or outgoing in self.world.blocked):
+            return None
+        before, corner, after = action.points[i - 1:i + 2]
+        # A finite certificate only validates flat turns. Without a certificate,
+        # the spline uses the projected route elevation for display and obstacle checks.
+        heights = [self.world.elevation(p, e) for p, e in ((before, incoming), (corner, incoming),
+                                                         (after, outgoing))]
+        if isfinite(self.spline_clearance) and max(heights) - min(heights) > EPSILON:
+            return None
+        return rounded_turn(before, corner, after, self.smoothness, self.spline_clearance)
+
     def follow_path(self, action, *, current=False):
+        if not self.smoothness:
+            return self._waypoint_path(action, current=current)
+        if self.path_follower == "bspline":
+            fit = self.bspline if current else None
+            if fit is None and not (current and self.bspline_rejected):
+                fit = self._planned_bspline(action)
+            if fit is None:
+                return self._waypoint_path(action, current=current)
+            spline, _ = fit
+            start = bisect_right(spline.lengths, spline.progress) if current and self.bspline else 0
+            segments = tuple(zip(action.points, action.points[1:]))
+            path = [(*xy, self._spline_elevation(xy, segments)) for xy in spline.samples[start:]]
+            return [(*self.point, self.elevation), *path] if current else path
+        first = self.waypoint if current else 0
+        path = [(*self.point, self.elevation)] if current else []
+        for i in range(first, len(action.points)):
+            corner = action.points[i]
+            turn = None
+            start = 0
+            if 0 < i < len(action.points) - 1:
+                before, after = action.points[i - 1], action.points[i + 1]
+                if current and i == first and self.turn is not None:
+                    turn = self.turn
+                    start = bisect_right(turn.lengths, turn.progress)
+                elif not (current and self.skipped_turn == i):
+                    incoming = self.world.adjacent_segment(before, corner) if before != corner else None
+                    outgoing = self.world.adjacent_segment(corner, after) if corner != after else None
+                    turn = self._planned_turn(action, i, incoming, outgoing)
+            if turn is None:
+                path.append((*corner, self.world.elevation(corner)))
+            else:
+                segments = ((before, corner), (corner, after))
+                path.extend((*xy, self._spline_elevation(xy, segments)) for xy in turn.samples[start:])
+        return path
+
+    def _waypoint_path(self, action, *, current=False):
         points = action.points[self.waypoint:] if current else action.points
         path = [(*xy, self.world.elevation(xy)) for xy in points]
         return [(*self.point, self.elevation), *path] if current else path
@@ -191,18 +296,21 @@ class Simulation:
                 limit = self.world.robot.angular_speed * STEP
                 self.yaw = normalize(self.yaw + max(-limit, min(turn, limit)))
                 if abs(turn) > EPSILON:
+                    self.task_ticks = 0
                     return
-
-        self.task_ticks += 1
-        if self.task_ticks < TASK_TICKS[action.kind]:
+            self._wait_for_gaze(action)
             return
 
-        if action.kind == "GAZE":
+        self.task_ticks += 1
+        if self.task_ticks >= TASK_TICKS[action.kind]:
+            self._complete_manipulation(action, "object_picked" if action.kind == "PICK" else "object_placed")
+
+    def _wait_for_gaze(self, action):
+        self.task_ticks += 1
+        if self.task_ticks >= TASK_TICKS["GAZE"]:
             if action.object_id:
                 self.inspected.add(action.object_id)
             self._complete("SUCCESS", "inspection_completed")
-        else:
-            self._complete_manipulation(action, "object_picked" if action.kind == "PICK" else "object_placed")
 
     def _complete_manipulation(self, action: Action, detail: str) -> None:
         if self.commit_manipulation is not None:
@@ -222,7 +330,7 @@ class Simulation:
         if action.kind != "FOLLOW":
             self._advance_task(action)
             return
-        if not self._mark_waypoints(action):
+        if self.turn is not None or self.bspline is not None or not self._mark_waypoints(action):
             self._follow(action)
 
     def _begin_step(self) -> Action | None:
@@ -252,24 +360,45 @@ class Simulation:
         goal = action.points[self.waypoint]
         edge = self.route[self.waypoint]
         if edge in self.world.blocked:
-            self.prevented += 1
-            self.stopped_tick = self.tick
-            self.disturbance_tick = self.edge_blocked_at.get(edge)
-            self.fail("blocked_path")
+            self._blocked(edge)
             return
 
+        if self.smoothness:
+            # A stopped curve may leave the robot to one side of its occupied edge.
+            if self.turn is None and self.bspline is None and self.occupied_edge is not None:
+                segment = tuple(self.world.waypoints[name] for name in self.occupied_edge)
+                projected = project(self.point, *segment)
+                if dist(self.point, projected) > EPSILON:
+                    self._recover_to_edge(projected, segment)
+                    return
+            if self.path_follower == "bspline" and self._follow_bspline(action):
+                return
+            if self.path_follower == "bezier" and self._follow_spline(action, edge):
+                return
+
+        self._move_on_edge(goal, edge)
+        if self.active is not None:
+            self._mark_waypoints(action)
+
+    def _turn_toward(self, point):
         robot = self.world.robot
-        dx, dy = goal[0] - self.point[0], goal[1] - self.point[1]
+        dx, dy = point[0] - self.point[0], point[1] - self.point[1]
         turn = normalize(atan2(dy, dx) - self.yaw)
         turn_limit = robot.angular_speed * STEP
         self.yaw = normalize(self.yaw + max(-turn_limit, min(turn, turn_limit)))
-        if abs(turn) > turn_limit + EPSILON:
-            return
+        return abs(turn) <= turn_limit + EPSILON
+
+    def _next_point(self, goal):
         remaining = dist(self.point, goal)
-        step = min(remaining, robot.linear_speed * STEP)
-        candidate = goal if step == remaining else (
-            self.point[0] + step * dx / remaining, self.point[1] + step * dy / remaining
-        )
+        step = min(remaining, self.world.robot.linear_speed * STEP)
+        if step == remaining:
+            return goal
+        return tuple(start + step * (end - start) / remaining for start, end in zip(self.point, goal))
+
+    def _move_on_edge(self, goal, edge):
+        if not self._turn_toward(goal):
+            return
+        candidate = self._next_point(goal)
         left, right = (self.world.waypoints[name] for name in edge)
         if not on_segment(candidate, left, right):
             self.prevented += 1
@@ -278,7 +407,96 @@ class Simulation:
         self.distance += dist(self.point, candidate)
         self.point = candidate
         self.occupied_edge = None if candidate in (left, right) else edge
-        self._mark_waypoints(action)
+
+    def _recover_to_edge(self, projected, segment):
+        if self.occupied_edge in self.world.blocked:
+            self._blocked(self.occupied_edge)
+            return
+        self._move_in_corridor(self._next_point(projected), (segment,))
+
+    def _move_in_corridor(self, target, segments):
+        if self._spline_obstacle_blocks(target, segments):
+            self._blocked()
+            return False
+        if not corridor_contains_segment(self.point, target, segments, self.spline_clearance):
+            self.fail("left_spline_corridor")
+            return False
+        if target != self.point and not self._turn_toward(target):
+            return False
+        self.distance += dist(self.point, target)
+        self.point = target
+        return True
+
+    def _advance_curve(self, path, segments):
+        stride = min(LOOKAHEAD, self.world.robot.linear_speed * STEP)
+        progress = min(path.lengths[-1], path.progress + stride)
+        target = path.exit if progress == path.lengths[-1] else path.sampled_point(progress)
+        if not self._move_in_corridor(target, segments):
+            return False
+        path.progress = progress
+        path.parameter = path._parameter(progress)
+        return True
+
+    def _follow_bspline(self, action):
+        if self.waypoint == 0 or self.bspline_rejected:
+            return False
+        if self.bspline is None:
+            fit = self._planned_bspline(action)
+            if self.waypoint != 1 or fit is None:
+                self.bspline_rejected = True
+                return False
+            path, guides = fit
+            self.bspline = copy(path), guides
+
+        path, guides = self.bspline
+        for edge in self.route[max(1, self.waypoint - 1):]:
+            if edge in self.world.blocked:
+                self._blocked(edge)
+                return True
+        segments = tuple(pairwise(action.points))
+        if self._advance_curve(path, segments):
+            while self.waypoint < len(action.points) - 1 and path.parameter >= guides[self.waypoint]:
+                self.reached.append(action.points[self.waypoint])
+                self.waypoint += 1
+            self.occupied_edge = self.route[self.waypoint]
+            if path.progress == path.lengths[-1]:
+                self.reached.extend(action.points[self.waypoint:])
+                self.occupied_edge = None if self.point in self.world.waypoints.values() else self.route[-1]
+                self.spline_turns_completed += 1
+                self._complete("SUCCESS", "waypoints_reached")
+        return True
+
+    def _follow_spline(self, action, incoming):
+        i = self.waypoint
+        if i == 0 or i + 1 == len(action.points):
+            return False
+        outgoing = self.route[i + 1]
+        before, corner, after = action.points[i - 1:i + 2]
+        segments = ((before, corner), (corner, after))
+        if self.turn is None:
+            turn = self._planned_turn(action, i, incoming, outgoing)
+            if turn is None:
+                return False
+            if dist(self.point, corner) < dist(turn.entry, corner) - EPSILON:
+                return False
+            if self.point != turn.entry:
+                self._move_on_edge(turn.entry, incoming)
+                return True
+            self.turn = turn
+        elif outgoing in self.world.blocked:
+            self._blocked(outgoing)
+            return True
+
+        if self._advance_curve(self.turn, segments):
+            nearest = min(range(2), key=lambda index: dist(self.point, project(self.point, *segments[index])))
+            self.occupied_edge = (incoming, outgoing)[nearest]
+            if self.turn.progress == self.turn.lengths[-1]:
+                self.reached.append(corner)
+                self.waypoint += 1
+                self.occupied_edge = outgoing
+                self.spline_turns_completed += 1
+                self.turn = None
+        return True
 
     def _mark_waypoints(self, action: Action) -> bool:
         while self.waypoint < len(action.points) and self.point == action.points[self.waypoint]:

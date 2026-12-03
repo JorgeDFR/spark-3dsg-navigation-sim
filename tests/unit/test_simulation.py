@@ -3,16 +3,100 @@ import json
 from dataclasses import replace
 from math import atan2, ceil, dist, pi
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from spark_navigation_sim.domain.motion import STEP, Action, Plan, Simulation, normalize
+from spark_navigation_sim.domain.motion import STEP, TASK_TICKS, Action, Plan, Simulation, normalize
+from spark_navigation_sim.domain.planner_path import completed_source_actions, merge_follow_actions
 from spark_navigation_sim.domain.world import Obstacle, ObstacleEvent
 from spark_navigation_sim.io.diagnostics import export_diagnostics
 from spark_navigation_sim.io.results import RunRecorder
 from spark_navigation_sim.io.scenario_schema import InputError, load_events, load_scenario, load_world
+from spark_navigation_sim.physics.simulation import GazeboSimulation
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_planner_merges_connected_follows_and_tracks_original_progress():
+    world = scenario().world
+    a, b, c, d = (world.waypoints[name] for name in "abcd")
+    gaze = Action("GAZE", target=(*c, 0), robot_point=(*c, 0))
+    invalid = Action("FOLLOW", (a, b), invalid="invalid_frame")
+    plan = Plan("planner", world.robot.name, (
+        Action("FOLLOW", (a, b)), Action("FOLLOW", (b, c)), gaze,
+        Action("FOLLOW", (c, d)), Action("FOLLOW", (b, a)), invalid,
+    ))
+
+    merged, counts = merge_follow_actions(plan, world)
+
+    assert merged.actions == (Action("FOLLOW", (a, b, c)), *plan.actions[2:])
+    assert completed_source_actions(counts, 0, 1) == 0
+    assert completed_source_actions(counts, 0, 2) == 1
+    assert completed_source_actions(counts, 1) == 2
+    assert completed_source_actions(counts, 2) == 3
+
+
+@pytest.mark.parametrize("backend", [Simulation, GazeboSimulation])
+def test_gaze_waits_one_simulated_second_after_alignment(backend):
+    sim = backend(scenario().world, ())
+    if isinstance(sim, GazeboSimulation):
+        sim.controller = SimpleNamespace(healthy=lambda: True)
+    point = (*sim.point, 0)
+    action = Action("GAZE", object_id="o1", robot_point=point, target=(point[0] + 1, point[1], 0))
+    sim.yaw = pi / 2
+    sim.submit(Plan("gaze", sim.world.robot.name, (action,)))
+
+    def step():
+        if isinstance(sim, GazeboSimulation):
+            sim.odom_time = (sim.tick + 1) * STEP
+        sim.step()
+
+    step()
+    assert sim.task_ticks == 0
+    assert sim.active is not None
+    sim.yaw = 0
+    for _ in range(TASK_TICKS["GAZE"] - 1):
+        step()
+    assert not sim.inspected
+    assert sim.active is not None
+    step()
+    assert TASK_TICKS["GAZE"] * STEP == 1
+    assert sim.inspected == {"o1"}
+    assert sim.results[-1].detail == "inspection_completed"
+
+
+@pytest.mark.parametrize("follower", ["bezier", "bspline"])
+@pytest.mark.parametrize("close_route", [False, True])
+def test_minimalist_splines_track_the_loop_and_respect_closures(follower, close_route):
+    config = load_scenario(ROOT / "scenarios/validation/spline_loop.yaml", path_follower=follower, smoothness=1)
+    events = ()
+    if close_route:
+        barrier = Obstacle((2.0, 0.3, 0.0), (0.1, 0.1, 1.0), 0.0)
+        events = (ObstacleEvent(40, "add_obstacle", "barrier", barrier),)
+    sim = Simulation(config.world, events, path_follower=follower, smoothness=config.settings.smoothness)
+    action, = config.plan.actions
+    preview = sim.follow_path(action)
+    assert len(preview) > len(action.points)
+    sim.submit(config.plan)
+    for _ in range(config.max_ticks):
+        point, yaw = sim.point, sim.yaw
+        sim.step()
+        assert dist(point, sim.point) <= sim.world.robot.linear_speed * STEP + 1e-9
+        assert abs(normalize(sim.yaw - yaw)) <= sim.world.robot.angular_speed * STEP + 1e-9
+        if sim.active is None:
+            break
+    result, = sim.results
+    if close_route:
+        assert result.detail == "blocked_path"
+        assert sim.stopped_tick == 40
+        assert result.reached == action.points[:len(result.reached)]
+    else:
+        assert result.status == "SUCCESS"
+        assert result.reached == action.points
+        assert sim.point == action.points[-1]
+        assert sim.spline_turns_completed > 0
+        assert sim.distance < 8
 
 
 def scenario(name="static_follow"):

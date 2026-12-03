@@ -12,7 +12,7 @@ from spark_navigation_sim.io.scenario_schema import InputError, load_scenario, l
 from spark_navigation_sim.physics.gait import HIP_OFFSET, LOWER_LENGTH, UPPER_X, UPPER_Z, leg_angles
 from spark_navigation_sim.physics.model import write_world
 from spark_navigation_sim.physics.simulation import GazeboSimulation
-from spark_navigation_sim.physics.spline import bspline_path, interpolate, rounded_turn
+from spark_navigation_sim.domain.spline import bspline_path, interpolate, rounded_turn
 from spark_navigation_sim.physics.limits import PhysicsLimits, load_physics_limits
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -205,8 +205,9 @@ def test_spline_settings_are_opt_in_and_bounded():
     for strength in (-0.1, 1.1, float("nan")):
         with pytest.raises(InputError, match="smoothness"):
             load_scenario(path, simulator="physics", path_follower="bezier", smoothness=strength)
-    with pytest.raises(InputError, match="requires a physics scenario"):
-        load_scenario(path, path_follower="bezier")
+    minimalist = load_scenario(path, path_follower="bezier")
+    assert minimalist.settings.smoothness == 0.5
+    assert minimalist.data["path_follower"] == "bezier"
     with pytest.raises(InputError, match="expected one of waypoint, bezier, bspline"):
         load_scenario(path, simulator="physics", path_follower="spline")
 

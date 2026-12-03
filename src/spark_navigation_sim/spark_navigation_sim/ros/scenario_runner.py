@@ -36,7 +36,23 @@ def new_simulation(scenario, speed_limits=None):
 
         return GazeboSimulation(scenario.world, scenario.events, smoothness=scenario.settings.smoothness,
                                 path_follower=scenario.settings.path_follower, speed_limits=speed_limits)
-    return Simulation(scenario.world, scenario.events)
+    return Simulation(scenario.world, scenario.events, path_follower=scenario.settings.path_follower,
+                      smoothness=scenario.settings.smoothness)
+
+
+def simulation_session(scenario, sim, driver, executor, output, scratch, check_running):
+    if scenario.settings.simulator == "physics":
+        from ..physics.gazebo import gazebo_session
+
+        return gazebo_session(sim, driver, executor, output, scratch, check_running)
+    return nullcontext()
+
+
+def require_physics(build_command):
+    try:
+        get_package_prefix("gz_ros2_control")
+    except PackageNotFoundError as error:
+        raise InputError(f"Physics requires the Gazebo image. Run {build_command}.") from error
 
 
 @contextmanager
@@ -174,13 +190,9 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
                 from ..io.heracles_manipulation import manipulation_writer
 
                 writer = manipulation_writer(scenario.graph, scenario.world.robot.name)
-        physics_session = nullcontext()
-        if scenario.settings.simulator == "physics":
-            from ..physics.gazebo import gazebo_session
-
-            physics_session = gazebo_session(
-                sim, node, executor, recorder.directory, scratch, check_running,
-            )
+        physics_session = simulation_session(
+            scenario, sim, node, executor, recorder.directory, scratch, check_running,
+        )
         with physics_session, writer as commit:
             sim.commit_manipulation = commit
             try:
@@ -293,10 +305,7 @@ def main(argv=None):
         if scenario.goal is not None and not os.environ.get("HERACLES_NEO4J_URI"):
             raise InputError("Use make run to start the Neo4j service required for PDDL scenarios")
         if scenario.settings.simulator == "physics":
-            try:
-                get_package_prefix("gz_ros2_control")
-            except PackageNotFoundError as error:
-                raise InputError("Physics requires the Gazebo image (PROFILE=full)") from error
+            require_physics("make build PROFILE=full")
         if scenario.settings.visualization == "rviz" and not os.environ.get("DISPLAY"):
             raise InputError(
                 "RViz requires an X11 display and readable Xauthority file. "

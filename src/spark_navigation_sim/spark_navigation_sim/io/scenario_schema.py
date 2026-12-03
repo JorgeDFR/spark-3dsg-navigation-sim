@@ -307,8 +307,6 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, path_follow
         declared.simulator if simulator is None else choice(simulator, "simulator", SIMULATORS),
         follower, (0.5 if strength is None else strength) if follower != "waypoint" else 0.0,
     )
-    if follower != "waypoint" and (settings.simulator != "physics" or chat):
-        raise InputError("spline path following requires a physics scenario")
     if strength not in (None, 0) and follower == "waypoint":
         raise InputError("smoothness requires the spline path follower")
     if chat:
@@ -370,7 +368,7 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, path_follow
         **data, "seed": seed, "visualization": settings.visualization, "simulator": settings.simulator,
         "dsg": str(graph_path),
     }
-    if settings.simulator == "physics" or "path_follower" in data:
+    if settings.simulator == "physics" or follower != "waypoint" or "path_follower" in data:
         resolved.update(path_follower=follower, smoothness=settings.smoothness)
     for key in ("world", "actions"):
         if key in data:
