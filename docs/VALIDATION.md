@@ -57,3 +57,62 @@ make test-integration TEST_SUITE=planner DIAGNOSTICS=1
 The terminal prints the export path under `output/diagnostics/tests/`. Look in its `results/` subdirectory for the per-test files.
 
 Run `make interfaces` to capture the installed ROS message definitions and live executor and planner topics. [ROS integration](INTERFACES.md)
+
+## Check Spot walking and manipulation
+
+```bash
+make build PROFILE=full
+make test-integration TEST_SUITE=physics DIAGNOSTICS=1
+```
+
+The physics suite checks measured CHAMP leg motion, waypoint arrival, route closures, and Spot arm and gripper movement. The relocation mission also checks that the body lowers before picking and placing, returns upright after each, and reaches a raised carry pose after picking.
+
+The closure mission passes when the executor reports `blocked_path` and preempts the remaining action. During cleanup, ROS launch may report Gazebo exit code `-2` after sending SIGINT. Use the test summary and `result.json` to check the outcome.
+
+In the exported diagnostics, check `gazebo/feedback.json` for joint ranges and measured body and gripper heights at the manipulation milestones. If the runner reports `No module named 'spark_champ'`, rebuild the full image.
+
+## Run a short motion scenario
+
+```bash
+make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/walk_and_turn.yaml
+```
+
+Set `SCENARIO` to the path of the motion you want to test, then click **Start simulation** in RViz.
+
+| Scenario | Expected motion |
+| --- | --- |
+| [`walk_and_turn.yaml`](../scenarios/validation/walk_and_turn.yaml) | Walk 1 m east, turn north in place, walk 1 m north, then turn west in place. |
+| [`carry_low.yaml`](../scenarios/validation/carry_low.yaml) | Crouch to pick the object in the floor-level, rise into the carry pose, walk 1 m to the drop station, then crouch to place. |
+| [`carry_elevated.yaml`](../scenarios/validation/carry_elevated.yaml) | Pick and place at 0.48 m from an upright stance, with the same 1 m carry leg. |
+
+Add `VISUALIZATION=none` for a headless run. In either backend, `result.json` should report `PASS`. In Gazebo, use `robot_poses.csv` to check the turns and `gazebo/feedback.json` to check crouch and carry height. Both parcels are virtual. The elevated test sets the target height directly.
+
+## Compare waypoint and spline following
+
+```bash
+make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml
+make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml PATH_FOLLOWER=bezier SMOOTHNESS=0.5
+make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml PATH_FOLLOWER=bspline SMOOTHNESS=1.0
+```
+
+The loop has nine points in one `FOLLOW` action. **Bézier** rounds each eligible group of three consecutive waypoints. The two neighboring segment midpoints are fixed endpoints, and higher values move the inner controls away from the original corner toward those endpoints. **B-spline** fits one clamped cubic through the action's range. Increasing strength moves its control polygon from an interpolating fit toward the input waypoint polygon. Both modes preserve the action's exact goal and final settling. `SMOOTHNESS=0` uses ordinary waypoint following.
+
+Compare elapsed simulation time in `metrics.json` and check `spline_turns_completed` in `gazebo/feedback.json`. The counter records individual Bézier turns or one completed B-spline per action. For RViz, omit `VISUALIZATION=none`. **Plan and task state** draws the selected reference and updates the active line as the robot advances.
+
+## Test higher physics speeds
+
+```bash
+cp config/physics/spot.yaml config/physics/spot-fast.yaml
+```
+
+In the copy, set `max_linear_speed_mps` and `max_angular_speed_radps` to the positive finite values you want to test. Run the same scenario with and without the override.
+
+```bash
+make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml VISUALIZATION=none
+make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/spline_loop.yaml VISUALIZATION=none \
+  PHYSICS_CONFIG=config/physics/spot-fast.yaml
+```
+
+With no override, the runner uses the [shared Spot limits](../config/physics/spot.yaml). In Gazebo, each effective limit is the lower of the Spot config and the world's corresponding robot limit. These effective limits apply to waypoint following, both spline modes, and CHAMP. Curves and waypoint approaches can request lower speeds. The minimalist simulator uses the world values directly.
+
+Check `speed_limits` and `peak_odometry_speed` in `gazebo/feedback.json`. The peaks come from consecutive odometry samples during the active mission. Use `robot_poses.csv` to check sustained speed and `metrics.json` to compare mission timing. A higher configured cap does not guarantee Spot will reach it or track the route at that speed.

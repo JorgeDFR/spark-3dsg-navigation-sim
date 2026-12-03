@@ -23,19 +23,20 @@ from ..adapters.dcist_messages import read_plan, write_plan
 from ..domain.motion import STEP, Simulation
 from ..io.diagnostics import export_diagnostics, show_log_tails
 from ..io.results import RunRecorder
-from ..io.scenario_schema import SIMULATORS, VISUALIZATIONS, InputError, load_scenario
+from ..io.scenario_schema import PATH_FOLLOWERS, SIMULATORS, VISUALIZATIONS, InputError, load_scenario
+from ..physics.limits import DEFAULT_PHYSICS_CONFIG, load_physics_limits
 from .plan_output import show_outcome
 from .executor_node import RESULT_QOS, ExecutorNode
 from .visualization import AttemptStopped, add_arguments, visualized
 
 
-def new_simulation(scenario):
-    backend = Simulation
+def new_simulation(scenario, speed_limits=None):
     if scenario.settings.simulator == "physics":
         from ..physics.simulation import GazeboSimulation
 
-        backend = GazeboSimulation
-    return backend(scenario.world, scenario.events)
+        return GazeboSimulation(scenario.world, scenario.events, smoothness=scenario.settings.smoothness,
+                                path_follower=scenario.settings.path_follower, speed_limits=speed_limits)
+    return Simulation(scenario.world, scenario.events)
 
 
 @contextmanager
@@ -131,16 +132,20 @@ def run_mission(scenario, robot, node, executor, publisher, recorder, viewer, ch
     }
 
 
-def run_attempt(scenario, robot, executor, publisher, options, viewer, graph, retry=False):
+def run_attempt(scenario, robot, executor, publisher, options, viewer, graph, speed_limits, retry=False):
     with TemporaryDirectory(prefix="attempt-") as temporary:
-        return record_attempt(scenario, robot, executor, publisher, options, viewer, Path(temporary), graph, retry)
+        return record_attempt(scenario, robot, executor, publisher, options, viewer, Path(temporary), graph, speed_limits, retry)
 
 
-def record_attempt(scenario, robot, executor, publisher, options, viewer, scratch, graph, retry):
+def is_scenario_timeout(outcome):
+    return outcome["scenario_outcome"] == "FAIL" and outcome["reason"] == "scenario_timeout"
+
+
+def record_attempt(scenario, robot, executor, publisher, options, viewer, scratch, graph, speed_limits, retry):
     if viewer is not None and scenario.plan is not None:
         plan = replace(scenario.plan, plan_id=f"{scenario.plan.plan_id}-{uuid4().hex}")
         scenario = replace(scenario, plan=plan, actions_data={**scenario.actions_data, "plan_id": plan.plan_id})
-    sim = new_simulation(scenario)
+    sim = new_simulation(scenario, speed_limits)
     recorder = RunRecorder(options.output, options.root, scenario, scratch=scratch)
     recorder.pose(sim)
     node = None
@@ -207,7 +212,7 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
             node.destroy_node()
     recorder.close(sim, outcome)
     show_outcome(outcome, recorder.directory)
-    if outcome["scenario_outcome"] in ("FAIL", "ERROR"):
+    if outcome["scenario_outcome"] in ("FAIL", "ERROR") and not is_scenario_timeout(outcome):
         show_log_tails(scratch)
     export_diagnostics(scratch, options.output, "runs", recorder.directory.name)
     if stop_error is not None:
@@ -216,11 +221,16 @@ def record_attempt(scenario, robot, executor, publisher, options, viewer, scratc
 
 
 def run(scenario, options):
+    speed_limits = None
+    if scenario.settings.simulator == "physics":
+        path = getattr(options, "physics_config", None) or DEFAULT_PHYSICS_CONFIG
+        speed_limits = load_physics_limits(options.root / path)
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
     executor = SingleThreadedExecutor()
     robot = driver = None
     try:
-        robot = ExecutorNode(new_simulation(scenario), scenario.max_ticks, accept_commands=False, report_progress=True)
+        robot = ExecutorNode(new_simulation(scenario, speed_limits), scenario.max_ticks,
+                             accept_commands=False, report_progress=True)
         namespace = robot.get_namespace()
         driver = Node("scenario_driver", namespace=namespace)
         executor.add_node(robot)
@@ -234,14 +244,16 @@ def run(scenario, options):
                 receive_snapshot(driver, executor, topic, robot.map, check_graph)
             with visualized(scenario, options, driver, executor, robot, graph_topic=topic) as viewer:
                 if viewer is None:
-                    outcome = run_attempt(scenario, robot, executor, publisher, options, viewer, graph)
+                    outcome = run_attempt(scenario, robot, executor, publisher, options, viewer, graph, speed_limits)
                 else:
                     outcome = None
                     while viewer.wait_for_attempt(executor, check_graph):
-                        outcome = run_attempt(scenario, robot, executor, publisher, options, viewer, graph,
+                        outcome = run_attempt(scenario, robot, executor, publisher, options, viewer, graph, speed_limits,
                                               retry=outcome is not None)
                         viewer.finish(outcome)
-        return {"PASS": 0, "STOPPED": 0, "FAIL": 1, "ERROR": 2}[outcome["scenario_outcome"]] if outcome is not None else 0
+        if outcome is None or (viewer is not None and is_scenario_timeout(outcome)):
+            return 0
+        return {"PASS": 0, "STOPPED": 0, "FAIL": 1, "ERROR": 2}[outcome["scenario_outcome"]]
     finally:
         executor.shutdown()
         if driver is not None:
@@ -265,13 +277,19 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--visualization", choices=VISUALIZATIONS)
     parser.add_argument("--simulator", choices=SIMULATORS)
+    parser.add_argument("--path-follower", choices=PATH_FOLLOWERS)
+    parser.add_argument("--smoothness", type=float)
+    parser.add_argument("--physics-config", type=Path, help="Spot speed limits YAML for Gazebo")
     add_arguments(parser)
     options = parser.parse_args(argv)
     options.output = options.output.resolve()
     try:
         scenario = load_scenario(
             options.scenario, visualization=options.visualization, simulator=options.simulator,
+            path_follower=options.path_follower, smoothness=options.smoothness,
         )
+        if options.physics_config is not None and scenario.settings.simulator != "physics":
+            raise InputError("--physics-config requires the physics simulator")
         if scenario.goal is not None and not os.environ.get("HERACLES_NEO4J_URI"):
             raise InputError("Use make run to start the Neo4j service required for PDDL scenarios")
         if scenario.settings.simulator == "physics":

@@ -1,5 +1,9 @@
-# Exact source candidates for the isolated author-fork planner image.
+# Heracles graph queries and OmniPlanner task planning.
 repositories:
+  heracles:
+    type: git
+    url: https://github.com/GoldenZephyr/heracles.git
+    version: 75be71bc0500e8e7d6ab54cbbbd45bb167250fe8
   omniplanner:
     type: git
     url: https://github.com/JorgeDFR/omniplanner.git

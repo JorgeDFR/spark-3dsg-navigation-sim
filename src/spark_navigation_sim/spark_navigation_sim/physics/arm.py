@@ -12,6 +12,11 @@ from .model import ARM_JOINTS, ARM_STOW, GRIPPER
 GRASP_CENTER = np.array([0.197, 0.0, 0.007])
 OPEN = -1.1
 CLOSED = -0.12
+# Allow room for the downward-facing jaws to open and close above the floor.
+MIN_GRASP_HEIGHT = 0.075
+STAGE_TIMEOUT_S = 6.0
+# Keep the closed jaws above and forward of the base during walking.
+ARM_CARRY = {**dict(zip(ARM_JOINTS, (0.0, -1.7, 2.68, 0.0, -1.1, 0.0))), GRIPPER: CLOSED}
 
 
 class SpotArm:
@@ -62,39 +67,70 @@ class Manipulation:
     def __init__(self, controller, action):
         self.controller = controller
         self.target = np.asarray(controller.sim.gazebo_target(action.target))
+        self.grasp_target = self.target.copy()
+        self.grasp_target[2] = max(self.target[2], MIN_GRASP_HEIGHT)
         self.pick = action.kind == "PICK"
         self.stage = "approach"
+        self.timed_stage = self.stage
+        self.stage_started = controller.odom_time
+        self.start_height = float(controller.body_position[2])
+        controller.body_crouch_target = min(0.08, max(0.0, (0.45 - self.target[2]) * 0.2))
+        self.crouch = controller.body_crouch_target
+        self.approach_height = self.start_height
+
+    @property
+    def released(self):
+        return not self.pick and self.stage in ("retract", "recover")
 
     def advance(self):
         driver = self.controller
+        if self.stage != self.timed_stage:
+            self.timed_stage = self.stage
+            self.stage_started = driver.odom_time
+        elif driver.odom_time - self.stage_started >= STAGE_TIMEOUT_S:
+            return "FAILED", f"gazebo_arm_stalled_{self.stage}"
         jaw = OPEN if self.pick else CLOSED
         if self.stage == "approach":
-            if not self.move(self.target + [0, 0, 0.075], jaw):
+            if not driver.posture_at_target():
+                return None, ""
+            self.approach_height = float(driver.body_position[2])
+            if not self.move(self.grasp_target + [0, 0, 0.075], jaw):
                 return "FAILED", "gazebo_arm_target_unreachable"
             self.stage = "descend"
             return None, ""
         if not driver.arm_at_target():
             return None, ""
         if self.stage == "descend":
-            if not self.move(self.target, jaw):
+            if not self.move(self.grasp_target, jaw):
                 return "FAILED", "gazebo_arm_target_unreachable"
             self.stage = "at_target"
         elif self.stage == "at_target":
-            if dist(driver.grasp_point(), self.target) > 0.08:
+            grasp = driver.grasp_point()
+            if dist(grasp, self.grasp_target) > 0.08:
                 return "FAILED", "gazebo_arm_missed_target"
+            self.grasp_height = float(grasp[2])
             driver.arm_targets[GRIPPER] = CLOSED if self.pick else OPEN
             self.stage = "gripper"
         elif self.stage == "gripper":
-            if not self.move(self.target + [0, 0, 0.13], driver.arm_targets[GRIPPER]):
+            if not self.move(self.grasp_target + [0, 0, 0.13], driver.arm_targets[GRIPPER]):
                 return "FAILED", "gazebo_arm_lift_unreachable"
             self.stage = "retract"
         elif self.stage == "retract":
-            if self.pick:
-                return "SUCCESS", "object_picked"
-            driver.arm_targets = dict(ARM_STOW)
-            self.stage = "stow"
-        elif self.stage == "stow":
-            return "SUCCESS", "object_placed"
+            driver.arm_targets = dict(ARM_CARRY if self.pick else ARM_STOW)
+            driver.body_crouch_target = 0.0
+            self.stage = "recover"
+        elif self.stage == "recover" and driver.posture_at_target():
+            height = float(driver.body_position[2])
+            driver.manipulation_samples.append({
+                "action": "PICK" if self.pick else "PLACE",
+                "commanded_crouch_m": self.crouch,
+                "start_body_height_m": self.start_height,
+                "approach_body_height_m": self.approach_height,
+                "finish_body_height_m": height,
+                "grasp_height_m": self.grasp_height,
+                "finish_grasp_height_m": float(driver.grasp_point()[2]),
+            })
+            return "SUCCESS", "object_picked" if self.pick else "object_placed"
         return None, ""
 
     def move(self, point, jaw):

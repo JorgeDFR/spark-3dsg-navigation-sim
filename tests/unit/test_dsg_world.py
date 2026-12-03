@@ -57,6 +57,9 @@ def test_generate_rejects_non_dsg_json(tmp_path):
     ("corridor_checkpoints", ("SUCCESS",) * 6, "waypoints_reached", 9),
     ("corridor_closure", ("SUCCESS",) * 4 + ("FAILED", "PREEMPTED"), "blocked_path", 6),
     ("inspect_and_relocate", ("SUCCESS",) * 12, "inspection_completed", 9.5),
+    ("walk_and_turn", ("SUCCESS",) * 4, "inspection_completed", 1.9),
+    ("carry_low", ("SUCCESS",) * 3, "object_placed", 0.9),
+    ("carry_elevated", ("SUCCESS",) * 3, "object_placed", 0.9),
 ])
 def test_bundled_validation_missions(name, statuses, reason, min_distance):
     path = ROOT / "scenarios/validation" / f"{name}.yaml"
@@ -77,6 +80,9 @@ def test_bundled_validation_missions(name, statuses, reason, min_distance):
     assert terminal.detail == reason
     if name == "corridor_closure":
         assert sim.point == config.plan.actions[3].points[-1]
+    if name.startswith("carry_"):
+        assert sim.held_object is None
+        assert sim.objects["parcel"] == config.plan.actions[-1].target
     if name == "inspect_and_relocate":
         assert sim.inspected == {"o363", "o372", "o380"}
         assert sim.held_object is None

@@ -227,9 +227,7 @@ class ActionDisplay:
                     continue
                 current = action is active
                 lift = 0.13 if current else 0.09
-                points = [(*xy, sim.world.elevation(xy) + lift) for xy in action.points]
-                if current:
-                    points = [(*sim.point, sim.elevation + lift), *points[sim.waypoint:]]
+                points = [(x, y, z + lift) for x, y, z in sim.follow_path(action, current=current)]
                 points = [xyz for xyz in points if all(map(isfinite, xyz))]
                 color = ACTIVE_PATH if current else INACTIVE_PATH
                 width = 0.10 if current else 0.065
@@ -246,7 +244,7 @@ class ActionDisplay:
 
         objects = dict(sim.objects)
         if sim.held_object is not None:
-            objects[sim.held_object] = (*sim.point, sim.elevation + 0.65)
+            objects[sim.held_object] = sim.held_object_position
         for index, (object_id, xyz) in enumerate(objects.items()):
             color = CARRIED_OBJECT if object_id == sim.held_object else WORLD_OBJECT
             obj = marker(frame, "simulated objects", index, Marker.CUBE, color)
@@ -312,10 +310,10 @@ def start_spot(node, robot, directory, processes, timeout, physics):
             joints.position.append(-1.5 if name.endswith("_knee") else 0.75 if name.endswith("_hip_y") else 0.0)
     defaults = tuple(joints.position)
     if physics:
-        from ..physics.gait import leg_targets
+        from ..physics.gait import standing_targets
         from ..physics.model import ARM_STOW
 
-        standing = {**leg_targets(0.0), **ARM_STOW}
+        standing = {**standing_targets(), **ARM_STOW}
         defaults = tuple(standing.get(name, value) for name, value in zip(joints.name, defaults))
     topic = "physics/visual_joint_states" if physics else "joint_states"
     publisher = node.create_publisher(JointState, topic, 10)

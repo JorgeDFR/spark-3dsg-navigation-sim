@@ -1,5 +1,13 @@
-# Visualization dependencies from the audited mapping pipeline lock.
+# Scene graph loading, ROS graph messages, and RViz visualization.
 repositories:
+  hydra:
+    type: git
+    url: https://github.com/MIT-SPARK/Hydra.git
+    version: 1e89319efd59d73bd189664bf8fa6f9c7e56c5ca
+  spark_dsg:
+    type: git
+    url: https://github.com/MIT-SPARK/Spark-DSG.git
+    version: 6d678d5ab72dd5a19a03b16cbf1107d100fbb01b
   spot_description:
     type: git
     url: https://github.com/rai-opensource/spot_description.git

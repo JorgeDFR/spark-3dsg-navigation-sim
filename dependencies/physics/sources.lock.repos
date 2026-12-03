@@ -1,0 +1,5 @@
+repositories:
+  libchamp:
+    type: git
+    url: https://github.com/chvmp/libchamp.git
+    version: 8c50f649b3fd28a123beaf6f9618ddfaa1589559

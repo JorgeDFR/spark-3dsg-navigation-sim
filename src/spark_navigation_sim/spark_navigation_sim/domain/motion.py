@@ -174,6 +174,15 @@ class Simulation:
     def elevation(self) -> float:
         return self.world.elevation(self.point, self.occupied_edge)
 
+    @property
+    def held_object_position(self):
+        return (*self.point, self.elevation + 0.65)
+
+    def follow_path(self, action, *, current=False):
+        points = action.points[self.waypoint:] if current else action.points
+        path = [(*xy, self.world.elevation(xy)) for xy in points]
+        return [(*self.point, self.elevation), *path] if current else path
+
     def _advance_task(self, action: Action) -> None:
         if action.kind == "GAZE":
             dx, dy = action.target[0] - self.point[0], action.target[1] - self.point[1]

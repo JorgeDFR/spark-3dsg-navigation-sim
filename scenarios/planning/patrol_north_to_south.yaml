@@ -9,7 +9,8 @@ initial_state:
     x: -13.623077392578125
     y: 37.659610748291016
     yaw: -1.1134290009345666
-max_duration_s: 150
+# Allow time for Gazebo Spot to walk the full Office route and settle at the goal.
+max_duration_s: 300
 pddl_goal: >-
   (and (visited-place p88830)
        (not (visited-place p68227))

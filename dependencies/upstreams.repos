@@ -1,9 +1,11 @@
-# Maintainer-only audit inputs. Docker never reads this file.
+# JorgeDFR branches tracked by make lock-dependencies for simulator validation.
+# Docker builds use the exact commits in the feature locks.
 repositories:
-  spot_tools:
-    type: git
-    url: https://github.com/robustrobotics/spot_tools.git
   omniplanner:
     type: git
     url: https://github.com/JorgeDFR/omniplanner.git
-    version: jorge_devel
+    version: feature/adjacent-manipulation-replanning
+  heracles_agents:
+    type: git
+    url: https://github.com/JorgeDFR/heracles_agents.git
+    version: feat/chatdsg-simulator

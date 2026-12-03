@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 
 import yaml
 
-from .gait import leg_targets
+from .gait import standing_targets
 
 WORLD_NAME = "spark_spot"
 ARM_JOINTS = ("arm_sh0", "arm_sh1", "arm_el0", "arm_el1", "arm_wr0", "arm_wr1")
@@ -75,7 +75,7 @@ def write_robot(root, share, directory, namespace):
     for joint in root.findall("joint[@type='revolute']"):
         limit = joint.find("limit")
         joint_limits[joint.attrib["name"]] = (float(limit.attrib["lower"]), float(limit.attrib["upper"]))
-    initial = {**leg_targets(0.0), **ARM_STOW}
+    initial = {**standing_targets(), **ARM_STOW}
     if missing := initial.keys() - joint_limits.keys():
         raise ValueError(f"Spot description missing controlled joints {sorted(missing)}")
     joints = list(initial)

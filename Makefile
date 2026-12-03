@@ -13,14 +13,16 @@ compose_profile = $(if $(filter full,$(1)),--profile full)
 run_service = $(COMPOSE) $(2) $(call compose_profile,$(1)) run --rm -T --pull never $(3) $(1)
 RUN_CORE = $(call run_service,core,,--no-deps)
 DESKTOP = $(if $(filter none,$(VISUALIZATION)),,$(if $(DISPLAY),$(wildcard $(or $(XAUTHORITY),$(HOME)/.Xauthority))))
-RUN_SCENARIO = $(call run_service,$(PROFILE),$(if $(DESKTOP),-f compose.yaml -f compose.visualization.yaml))
-SCENARIO_ARGS = $(if $(VISUALIZATION),--visualization "$(VISUALIZATION)") $(if $(SIMULATOR),--simulator "$(SIMULATOR)") $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
+RUN_SCENARIO = $(call run_service,$(PROFILE),$(if $(DESKTOP),-f compose.yaml -f docker/compose.visualization.yaml))
+SCENARIO_ARGS = $(if $(VISUALIZATION),--visualization "$(VISUALIZATION)") $(if $(SIMULATOR),--simulator "$(SIMULATOR)") $(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)") \
+	$(if $(PATH_FOLLOWER),--path-follower "$(PATH_FOLLOWER)") $(if $(SMOOTHNESS),--smoothness "$(SMOOTHNESS)") \
+	$(if $(PHYSICS_CONFIG),--physics-config "$(PHYSICS_CONFIG)")
 CHAT_AGENT_CONFIG ?= config/chat/agent_config.yaml
 CHAT_ROS_DOMAIN_ID ?= 43
 CHAT_BOLT_PORT ?= 17688
 CHAT_SCENE = $(or $(if $(filter command line environment,$(origin SCENARIO)),$(SCENARIO)),scenarios/chat/office.yaml)
 CHAT_COMPOSE = HERACLES_BOLT_PORT="$(CHAT_BOLT_PORT)" ROS_DOMAIN_ID="$(CHAT_ROS_DOMAIN_ID)" \
-	$(COMPOSE) -p spark-chat -f compose.yaml -f compose.chat.yaml
+	$(COMPOSE) -p spark-chat -f compose.yaml -f docker/compose.chat.yaml
 EDITOR_SCENARIO = $(if $(filter command line environment,$(origin SCENARIO)),$(SCENARIO))
 INTEGRATION_PROFILE = $(if $(filter physics,$(TEST_SUITE)),full,$(PROFILE))
 INTEGRATION_SUITES = $(if $(filter all,$(TEST_SUITE)),tests/graph tests/planner $(if $(filter full,$(INTEGRATION_PROFILE)),tests/physics),tests/$(TEST_SUITE))
@@ -38,8 +40,8 @@ check-profile:
 
 check-compose: ## Validate headless, desktop, and chat Compose configurations
 	@$(COMPOSE) --profile full config --quiet
-	@$(COMPOSE) -f compose.yaml -f compose.visualization.yaml --profile full config --quiet
-	@$(CHAT_COMPOSE) -f compose.visualization.yaml config --quiet
+	@$(COMPOSE) -f compose.yaml -f docker/compose.visualization.yaml --profile full config --quiet
+	@$(CHAT_COMPOSE) -f docker/compose.visualization.yaml config --quiet
 
 build: check-profile ## Build PROFILE=core or PROFILE=full
 	@$(COMPOSE) $(call compose_profile,$(PROFILE)) build $(PROFILE)
@@ -60,7 +62,7 @@ build-chat: core-only ## Build the chat interface image
 
 chat: core-only ## Start the chat interface and RViz with CHAT_AGENT_CONFIG=<YAML path>
 	@test -n "$(DISPLAY)" -a -f "$(or $(XAUTHORITY),$(HOME)/.Xauthority)" || { echo "The chat interface requires DISPLAY and an Xauthority file. See the README RViz setup." >&2; exit 2; }
-	@$(CHAT_COMPOSE) -f compose.visualization.yaml run --rm --pull never --name spark-chat-session core \
+	@$(CHAT_COMPOSE) -f docker/compose.visualization.yaml run --rm --pull never --name spark-chat-session core \
 		python3 -m spark_navigation_sim.ros.chat_runner "$(patsubst output/%,/home/spark/output/%,$(CHAT_SCENE))" --agent-config "$(CHAT_AGENT_CONFIG)" \
 		$(if $(HYDRA_CONFIG),--hydra-config "$(HYDRA_CONFIG)")
 
@@ -70,7 +72,7 @@ clean-chat: ## Stop the chat Neo4j sidecar and keep session results
 edit-scenario: core-only ## Open the RViz scenario editor with DSG=<container path> or SCENARIO=<path>
 	@test -n "$(DSG)$(EDITOR_SCENARIO)" && ! { test -n "$(DSG)" && test -n "$(EDITOR_SCENARIO)"; } || { echo "Set either DSG=<container path> or SCENARIO=<path>." >&2; exit 2; }
 	@test -n "$(DISPLAY)" -a -f "$(or $(XAUTHORITY),$(HOME)/.Xauthority)" || { echo "The Scenario Editor requires DISPLAY and an Xauthority file. See the README RViz setup." >&2; exit 2; }
-	@$(call run_service,core,-f compose.yaml -f compose.visualization.yaml,$(if $(filter 1,$(EDITOR_CHECK)),,--no-deps)) \
+	@$(call run_service,core,-f compose.yaml -f docker/compose.visualization.yaml,$(if $(filter 1,$(EDITOR_CHECK)),,--no-deps)) \
 		python3 -m spark_navigation_sim.ros.scenario_editor \
 		$(if $(DSG),--dsg "$(DSG)") $(if $(EDITOR_SCENARIO),--scenario "$(patsubst output/%,/home/spark/output/%,$(EDITOR_SCENARIO))") \
 		$(if $(filter 1,$(EDITOR_CHECK)),--planner-check)
@@ -132,7 +134,8 @@ resave-graph: ## Update DSG=<host path> in place using the core image's Spark-DS
 		mv -fT -- "$$replacement" "$$source"; \
 		printf 'Resaved %s\n' "$$source"
 
-lock-dependencies: ## Resolve the maintainer manifest into a candidate under ./output
+lock-dependencies: ## Resolve tracked JorgeDFR branches into a candidate under ./output
+	@mkdir -p "$(CURDIR)/output"
 	@$(DOCKER) build --target resolver -f docker/Dockerfile.core -t spark-3dsg-navigation-sim:resolver .
 	@$(DOCKER) run --rm --user "$(HOST_UID):$(HOST_GID)" --env HOME=/tmp \
 		--mount "type=bind,src=$(CURDIR)/dependencies,dst=/manifest,readonly" \

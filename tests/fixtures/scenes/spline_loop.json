@@ -1,0 +1,365 @@
+{
+  "SPARK_DSG_header": {
+    "project_name": "main",
+    "version": {
+      "major": 1,
+      "minor": 1,
+      "patch": 5
+    }
+  },
+  "directed": false,
+  "multigraph": false,
+  "metadata": {},
+  "nodes": [
+    {
+      "attributes": {
+        "boundary": [],
+        "boundary_connections": [],
+        "bounding_box": {
+          "dimensions": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "type": "INVALID",
+          "world_P_center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "world_R_center": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "color": {
+          "a": 255,
+          "b": 0,
+          "g": 0,
+          "r": 0
+        },
+        "ellipse_centroid": [
+          0,
+          0,
+          0
+        ],
+        "ellipse_matrix_compress": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "ellipse_matrix_expand": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "has_active_mesh_indices": false,
+        "is_active": false,
+        "is_predicted": false,
+        "label_weights": [],
+        "last_update_time_ns": 0,
+        "max_mesh_index": 0,
+        "mesh_connections": [],
+        "metadata": {},
+        "min_mesh_index": 0,
+        "name": "",
+        "need_finish_merge": false,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "semantic_feature": {
+          "cols": 0,
+          "data": null,
+          "rows": 0
+        },
+        "semantic_label": 3,
+        "type": "Place2dNodeAttributes"
+      },
+      "id": 5764607523034234880,
+      "layer": 3,
+      "partition": 1
+    },
+    {
+      "attributes": {
+        "boundary": [],
+        "boundary_connections": [],
+        "bounding_box": {
+          "dimensions": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "type": "INVALID",
+          "world_P_center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "world_R_center": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "color": {
+          "a": 255,
+          "b": 0,
+          "g": 0,
+          "r": 0
+        },
+        "ellipse_centroid": [
+          2,
+          0,
+          0
+        ],
+        "ellipse_matrix_compress": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "ellipse_matrix_expand": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "has_active_mesh_indices": false,
+        "is_active": false,
+        "is_predicted": false,
+        "label_weights": [],
+        "last_update_time_ns": 0,
+        "max_mesh_index": 0,
+        "mesh_connections": [],
+        "metadata": {},
+        "min_mesh_index": 0,
+        "name": "",
+        "need_finish_merge": false,
+        "position": [
+          2,
+          0,
+          0
+        ],
+        "semantic_feature": {
+          "cols": 0,
+          "data": null,
+          "rows": 0
+        },
+        "semantic_label": 3,
+        "type": "Place2dNodeAttributes"
+      },
+      "id": 5764607523034234881,
+      "layer": 3,
+      "partition": 1
+    },
+    {
+      "attributes": {
+        "boundary": [],
+        "boundary_connections": [],
+        "bounding_box": {
+          "dimensions": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "type": "INVALID",
+          "world_P_center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "world_R_center": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "color": {
+          "a": 255,
+          "b": 0,
+          "g": 0,
+          "r": 0
+        },
+        "ellipse_centroid": [
+          2,
+          2,
+          0
+        ],
+        "ellipse_matrix_compress": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "ellipse_matrix_expand": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "has_active_mesh_indices": false,
+        "is_active": false,
+        "is_predicted": false,
+        "label_weights": [],
+        "last_update_time_ns": 0,
+        "max_mesh_index": 0,
+        "mesh_connections": [],
+        "metadata": {},
+        "min_mesh_index": 0,
+        "name": "",
+        "need_finish_merge": false,
+        "position": [
+          2,
+          2,
+          0
+        ],
+        "semantic_feature": {
+          "cols": 0,
+          "data": null,
+          "rows": 0
+        },
+        "semantic_label": 3,
+        "type": "Place2dNodeAttributes"
+      },
+      "id": 5764607523034234882,
+      "layer": 3,
+      "partition": 1
+    },
+    {
+      "attributes": {
+        "boundary": [],
+        "boundary_connections": [],
+        "bounding_box": {
+          "dimensions": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "type": "INVALID",
+          "world_P_center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "world_R_center": {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "color": {
+          "a": 255,
+          "b": 0,
+          "g": 0,
+          "r": 0
+        },
+        "ellipse_centroid": [
+          0,
+          2,
+          0
+        ],
+        "ellipse_matrix_compress": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "ellipse_matrix_expand": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "has_active_mesh_indices": false,
+        "is_active": false,
+        "is_predicted": false,
+        "label_weights": [],
+        "last_update_time_ns": 0,
+        "max_mesh_index": 0,
+        "mesh_connections": [],
+        "metadata": {},
+        "min_mesh_index": 0,
+        "name": "",
+        "need_finish_merge": false,
+        "position": [
+          0,
+          2,
+          0
+        ],
+        "semantic_feature": {
+          "cols": 0,
+          "data": null,
+          "rows": 0
+        },
+        "semantic_label": 3,
+        "type": "Place2dNodeAttributes"
+      },
+      "id": 5764607523034234883,
+      "layer": 3,
+      "partition": 1
+    }
+  ],
+  "layer_keys": [
+    {
+      "layer": 3,
+      "partition": 1
+    }
+  ],
+  "layer_names": {
+    "MESH_PLACES": {
+      "layer": 3,
+      "partition": 1
+    }
+  },
+  "edges": [
+    {
+      "source": 5764607523034234880,
+      "target": 5764607523034234881,
+      "info": {
+        "metadata": {},
+        "type": "EdgeAttributes",
+        "weight": 2.0,
+        "weighted": true
+      }
+    },
+    {
+      "source": 5764607523034234881,
+      "target": 5764607523034234882,
+      "info": {
+        "metadata": {},
+        "type": "EdgeAttributes",
+        "weight": 2.0,
+        "weighted": true
+      }
+    },
+    {
+      "source": 5764607523034234882,
+      "target": 5764607523034234883,
+      "info": {
+        "metadata": {},
+        "type": "EdgeAttributes",
+        "weight": 2.0,
+        "weighted": true
+      }
+    },
+    {
+      "source": 5764607523034234880,
+      "target": 5764607523034234883,
+      "info": {
+        "metadata": {},
+        "type": "EdgeAttributes",
+        "weight": 2.0,
+        "weighted": true
+      }
+    }
+  ]
+}

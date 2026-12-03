@@ -99,6 +99,7 @@ class World:
     objects: dict[str, XYZ] = field(default_factory=dict)
     elevations: dict[str, float] = field(default_factory=dict)
     obstacles: dict[str, Obstacle] = field(default_factory=dict)
+    certified_clearance_radius: float | None = None
     blocked: set[Edge] = field(init=False)
     _obstacle_edges: dict[str, set[Edge]] = field(init=False, repr=False)
     _names_by_xy: dict[XY, str] = field(init=False, repr=False)

@@ -1,6 +1,7 @@
 """Own the Gazebo process, bridge, and target controller for a scenario run."""
 
 import json
+from dataclasses import asdict
 import os
 import shlex
 import subprocess
@@ -22,7 +23,7 @@ from std_msgs.msg import Float64MultiArray
 from ..domain.motion import normalize
 from ..ros.processes import stop
 from .arm import Manipulation, SpotArm
-from .gait import BODY_HEIGHT, PERIOD, leg_targets
+from .gait import BODY_HEIGHT, ChampGait
 from .model import ARM_JOINTS, ARM_STOW, GRIPPER, WORLD_NAME, write_robot, write_world
 
 
@@ -40,8 +41,11 @@ class GazeboController:
         self.odom_time = self.command_time = None
         self.odom_samples = 0
         self.joint_ranges = {}
-        self.phase = 0.0
+        self.champ = ChampGait(sim.speed_limits)
         self.command = (0.0, 0.0, 0.0)
+        self.body_crouch = self.body_crouch_target = 0.0
+        self.leg_commands = {}
+        self.manipulation_samples = []
         self.arm = SpotArm(robot_xml, limits)
         self.arm_targets = dict(ARM_STOW)
         self.arm_commands = dict(ARM_STOW)
@@ -109,11 +113,18 @@ class GazeboController:
     def arm_at_target(self):
         return all(abs(self.positions[name] - target) <= 0.06 for name, target in self.arm_targets.items())
 
+    def posture_at_target(self):
+        return (self.body_crouch == self.body_crouch_target and not any(self.command)
+                and bool(self.leg_commands)
+                and all(abs(self.positions[name] - target) <= 0.04
+                        for name, target in self.leg_commands.items()))
+
     def start_manipulation(self, action):
         return Manipulation(self, action)
 
     def hold(self):
         self.command = (0.0, 0.0, 0.0)
+        self.body_crouch_target = 0.0
         self.arm_targets = {name: self.positions.get(name, value) for name, value in self.arm_targets.items()}
         self.arm_commands = dict(self.arm_targets)
 
@@ -124,32 +135,38 @@ class GazeboController:
         self.command_time = self.odom_time
         roll, pitch, yaw = self.body_rpy
         requested = (0.0, 0.0, 0.0)
-        if self.sim.motion_goal is not None and self.healthy():
+        if self.sim.motion_goal is not None and self.body_crouch == 0.0 and self.healthy():
             target, heading = self.sim.motion_goal
             x = y = 0.0
             if target is not None:
                 dx, dy = target[0] - self.sim.point[0], target[1] - self.sim.point[1]
                 direction = atan2(dy, dx)
                 # A very short stride can rock the legs without moving the base.
-                speed = min(0.13, self.sim.world.robot.linear_speed, max(0.05, hypot(dx, dy) * 0.7))
+                requested_speed = self.sim.motion_speed
+                if requested_speed is None:
+                    requested_speed = max(0.05, hypot(dx, dy) * 0.7)
+                speed = min(self.sim.speed_limits.max_linear_speed_mps, requested_speed)
                 x = speed * cos(direction - yaw)
                 y = speed * sin(direction - yaw)
-            turn_limit = min(0.30, self.sim.world.robot.angular_speed)
+            turn_limit = self.sim.speed_limits.max_angular_speed_radps
             angular = max(-turn_limit, min(turn_limit, normalize(heading - yaw) * 0.7))
             requested = (x, y, angular)
         smoothing = min(1.0, dt / 0.16)
         self.command = tuple(current + (target - current) * smoothing
                              for current, target in zip(self.command, requested))
-        if max(map(abs, self.command)) > 0.005:
-            self.phase = (self.phase + dt / PERIOD) % 1
-        elif not any(requested):
+        if max(map(abs, self.command)) <= 0.005 and not any(requested):
             self.command = (0.0, 0.0, 0.0)
-            self.phase = 0.0
+        if not any(self.command):
+            limit = 0.08 * dt
+            delta = self.body_crouch_target - self.body_crouch
+            self.body_crouch = (self.body_crouch_target if abs(delta) <= limit
+                               else self.body_crouch + max(-limit, min(limit, delta)))
+        self.leg_commands = self.champ.targets(dt, *self.command, roll, pitch, crouch=self.body_crouch)
         for joint, target in self.arm_targets.items():
             speed = 1.4 if joint == GRIPPER else 0.95
             limit = speed * dt
             self.arm_commands[joint] += max(-limit, min(limit, target - self.arm_commands[joint]))
-        targets = {**leg_targets(self.phase, *self.command, roll, pitch), **self.arm_commands}
+        targets = {**self.leg_commands, **self.arm_commands}
         self.publisher.publish(Float64MultiArray(data=[
             float(max(self.limits[joint][0], min(self.limits[joint][1], targets[joint])))
             for joint in self.joints
@@ -253,12 +270,22 @@ def gazebo_session(sim, driver, executor, output, scratch, check_running):
                 controller = sim.controller
                 sim.final_body_transform = sim.body_transform
                 sim.final_joint_positions = dict(controller.positions)
+                if sim.held_object and controller.healthy():
+                    sim.final_held_object_position = sim.held_object_position
                 feedback = output / "gazebo" / "feedback.json"
                 feedback.parent.mkdir()
                 feedback.write_text(json.dumps({
+                    "gait": "champ",
+                    "speed_limits": asdict(sim.speed_limits),
+                    "peak_odometry_speed": {
+                        "linear_mps": sim.peak_linear_speed,
+                        "angular_radps": sim.peak_angular_speed,
+                    },
+                    "spline_turns_completed": sim.spline_turns_completed,
                     "odom_samples": controller.odom_samples, "odom_frame": controller.odom_frame,
                     "map_frame": sim.world.frame,
                     "joint_ranges_rad": controller.joint_ranges,
+                    "manipulation": controller.manipulation_samples,
                 }, indent=2, sort_keys=True) + "\n")
         finally:
             sim.controller = None

@@ -1,0 +1,13 @@
+schema_version: 1
+scenario_id: carry_elevated
+dsg: ../../tests/fixtures/scenes/scene_graph.json
+world: ../../tests/fixtures/worlds/office_loop.yaml
+initial_state:
+  robot_pose: {x: 0.0, y: 0.0, yaw: 0.0}
+  objects:
+    parcel: {x: 0.50, y: 0.0, z: 0.48}
+max_duration_s: 90
+actions: ../../examples/action_sequences/carry_elevated.yaml
+expected:
+  terminal_status: SUCCESS
+  reason: object_placed

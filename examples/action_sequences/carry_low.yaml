@@ -1,0 +1,15 @@
+schema_version: 1
+plan_id: carry-low
+actions:
+  - action_type: PICK
+    object_id: parcel
+    robot_point: {x: 0.0, y: 0.0, z: 0.0}
+    target: {x: 0.50, y: 0.0, z: 0.05}
+  - action_type: FOLLOW
+    path:
+      - {x: 0.0, y: 0.0}
+      - {x: 1.0, y: 0.0}
+  - action_type: PLACE
+    object_id: parcel
+    robot_point: {x: 1.0, y: 0.0, z: 0.0}
+    target: {x: 1.50, y: 0.0, z: 0.05}

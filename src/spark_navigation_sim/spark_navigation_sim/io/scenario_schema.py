@@ -13,6 +13,7 @@ from ..domain.world import EPSILON, Obstacle, ObstacleEvent, Robot, World, edge_
 
 
 VISUALIZATIONS = ("none", "rviz")
+PATH_FOLLOWERS = ("waypoint", "bezier", "bspline")
 SIMULATORS = ("minimalist", "physics")
 
 
@@ -96,10 +97,10 @@ def load_world(data: dict) -> World:
     fields(nav, "source waypoints edges", "certified_clearance_radius_m")
     source = choice(nav["source"], "navigation.source", ("explicit_route_graph", "dsg_mesh_places"))
     authored = source == "explicit_route_graph"
-    if authored:
-        if "certified_clearance_radius_m" not in nav:
-            raise InputError("explicit_route_graph requires certified_clearance_radius_m")
-        if number(nav["certified_clearance_radius_m"], "clearance radius", 0) < radius:
+    clearance = None
+    if authored and "certified_clearance_radius_m" in nav:
+        clearance = number(nav["certified_clearance_radius_m"], "clearance radius", 0)
+        if clearance < radius:
             raise InputError("route graph clearance is smaller than the robot footprint")
     elif "certified_clearance_radius_m" in nav:
         raise InputError("dsg_mesh_places uses idealized traversal")
@@ -153,7 +154,8 @@ def load_world(data: dict) -> World:
     if not isinstance(objects, dict):
         raise InputError("objects must be a mapping")
     positions = {identifier(key, "object ID"): xyz(value, key) for key, value in objects.items()}
-    world = World(data["frame_id"], robot, waypoints, tuple(edges), objects=positions, elevations=elevations)
+    world = World(data["frame_id"], robot, waypoints, tuple(edges), objects=positions, elevations=elevations,
+                  certified_clearance_radius=clearance)
     if world.adjacent_segment(robot.initial, robot.initial) is None:
         raise InputError("initial pose must lie on a traversable edge")
     return world
@@ -172,6 +174,8 @@ def read_edge(raw, waypoints: dict) -> tuple[str, str]:
 class RunSettings:
     visualization: str
     simulator: str
+    path_follower: str = "waypoint"
+    smoothness: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -262,10 +266,11 @@ def load_events(data, world: World, max_ticks: int) -> tuple[ObstacleEvent, ...]
     return tuple(events)
 
 
-def load_scenario(path: Path, *, visualization=None, simulator=None, chat=False) -> Scenario:
+def load_scenario(path: Path, *, visualization=None, simulator=None, path_follower=None, smoothness=None, chat=False) -> Scenario:
     data = load_yaml(path)
     fields(data, "schema_version scenario_id max_duration_s dsg initial_state",
-           "visualization simulator world generate_world seed actions pddl_goal events expected replanning manipulation_graph")
+           "visualization simulator world generate_world seed actions pddl_goal events expected replanning manipulation_graph "
+           "path_follower smoothness")
     version(data)
     initial_state = data["initial_state"]
     fields(initial_state, "robot_pose", "objects")
@@ -289,10 +294,23 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, chat=False)
         choice(data.get("visualization", "rviz"), "visualization", VISUALIZATIONS),
         choice(data.get("simulator", "minimalist"), "simulator", SIMULATORS),
     )
+    follower = choice(data.get("path_follower", "waypoint") if path_follower is None else path_follower,
+                      "path_follower", PATH_FOLLOWERS)
+    use_yaml_strength = smoothness is None and path_follower != "waypoint" and "smoothness" in data
+    strength = data["smoothness"] if use_yaml_strength else smoothness
+    if strength is not None or use_yaml_strength:
+        strength = number(strength, "smoothness")
+        if not 0 <= strength <= 1:
+            raise InputError("smoothness must be between 0 and 1")
     settings = RunSettings(
         declared.visualization if visualization is None else choice(visualization, "visualization", VISUALIZATIONS),
         declared.simulator if simulator is None else choice(simulator, "simulator", SIMULATORS),
+        follower, (0.5 if strength is None else strength) if follower != "waypoint" else 0.0,
     )
+    if follower != "waypoint" and (settings.simulator != "physics" or chat):
+        raise InputError("spline path following requires a physics scenario")
+    if strength not in (None, 0) and follower == "waypoint":
+        raise InputError("smoothness requires the spline path follower")
     if chat:
         # An existing scenario can serve as the scene and initial-state template.
         for key in ("actions", "pddl_goal", "expected", "replanning", "manipulation_graph"):
@@ -352,6 +370,8 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, chat=False)
         **data, "seed": seed, "visualization": settings.visualization, "simulator": settings.simulator,
         "dsg": str(graph_path),
     }
+    if settings.simulator == "physics" or "path_follower" in data:
+        resolved.update(path_follower=follower, smoothness=settings.smoothness)
     for key in ("world", "actions"):
         if key in data:
             resolved[key] = str(referenced(key))

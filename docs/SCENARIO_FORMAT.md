@@ -56,6 +56,8 @@ Added goals stay marked in lavender across tabs with compact labels such as `vis
 | `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
 | `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
+| `path_follower` | `waypoint` (default), `bezier`, or `bspline`. The two spline modes require the physics simulator. Override with `PATH_FOLLOWER`. |
+| `smoothness` | Requested smoothing from 0 to 1, inclusive. Use 0 for ordinary waypoint following or 1 for the strongest candidate. The spline default is 0.5. Clearance can reduce the applied strength. Override with `SMOOTHNESS`. |
 | `events` | Optional timed obstacle placements and removals. |
 | `replanning` | Optional Boolean for PDDL scenarios. Set to `true` to repair an interrupted plan. |
 | `manipulation_graph` | Optional for PDDL scenarios. `unchanged` (default) keeps simulated picks and placements in task state. `write_back` also commits them to Heracles. |

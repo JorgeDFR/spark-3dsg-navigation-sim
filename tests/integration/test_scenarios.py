@@ -7,6 +7,7 @@ import signal
 import subprocess
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -135,6 +136,42 @@ def test_sigint_records_interrupted_action_and_exits(tmp_path):
         "scenario_outcome": "ERROR", "reason": "interrupted",
         "terminal_status": "PREEMPTED", "mission_completion_success": False,
     }
+
+
+@pytest.mark.parametrize(("visualization", "exit_status"), [("none", 1), ("rviz", 0)])
+def test_scenario_timeout_reports_result_without_log_tails(monkeypatch, tmp_path, capsys, visualization, exit_status):
+    from spark_navigation_sim.io.scenario_schema import load_scenario
+    from spark_navigation_sim.ros import scenario_runner
+
+    scenario = load_scenario(ROOT / "tests/fixtures/scenarios/static_follow.yaml", visualization=visualization)
+    scenario = replace(scenario, max_ticks=2, data={**scenario.data, "max_duration_s": 0.2})
+    outcomes = []
+    printed_log_tails = []
+
+    @contextmanager
+    def visualized(*args, **kwargs):
+        yield SimpleNamespace(
+            wait_for_attempt=lambda *_: not outcomes,
+            check_running=lambda: None,
+            finish=outcomes.append,
+        ) if visualization == "rviz" else None
+
+    monkeypatch.setattr(scenario_runner, "visualized", visualized)
+    monkeypatch.setattr(scenario_runner, "show_log_tails", printed_log_tails.append)
+    monkeypatch.setenv("ROS_LOG_DIR", str(tmp_path / "ros_logs"))
+    options = SimpleNamespace(root=ROOT, output=tmp_path)
+    assert scenario_runner.run(scenario, options) == exit_status
+
+    directory, = (tmp_path / "runs").iterdir()
+    result = read_json(directory / "result.json")
+    assert result == {
+        "scenario_outcome": "FAIL", "reason": "scenario_timeout",
+        "terminal_status": "FAILED", "mission_completion_success": False,
+    }
+    if visualization == "rviz":
+        assert outcomes == [result]
+    assert not printed_log_tails
+    assert re.search(r"FAIL\s+scenario timeout", capsys.readouterr().out)
 
 
 def test_interactive_stop_and_retry_keep_separate_attempt_records(monkeypatch, tmp_path):

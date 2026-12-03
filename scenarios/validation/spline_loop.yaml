@@ -1,0 +1,11 @@
+schema_version: 1
+scenario_id: spline_loop
+dsg: ../../tests/fixtures/scenes/spline_loop.json
+world: ../../tests/fixtures/worlds/spline_loop.yaml
+initial_state:
+  robot_pose: {x: 0.0, y: 0.0, yaw: 0.0}
+max_duration_s: 120
+actions: ../../examples/action_sequences/spline_loop.yaml
+expected:
+  terminal_status: SUCCESS
+  reason: waypoints_reached

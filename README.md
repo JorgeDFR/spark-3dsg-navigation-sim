@@ -8,6 +8,9 @@ Use a Linux host with Docker Engine, the Docker Compose plugin, and GNU Make. Bu
 
 ```bash
 make build
+```
+
+```bash
 make run
 ```
 
@@ -22,7 +25,7 @@ Set `SCENARIO` to one of the paths below. Add `VISUALIZATION=none` to run it hea
 | Demo | Scenario | What to expect |
 | --- | --- | --- |
 | Corridor checkpoints | [corridor_checkpoints.yaml](scenarios/validation/corridor_checkpoints.yaml) | Follow a scripted Office route. |
-| Reach a nearby waypoint | [reach_nearby_waypoint.yaml](scenarios/planning/reach_nearby_waypoint.yaml) | Follow an Office route of at least eight edges from a single PDDL goal. |
+| North-to-south patrol | [patrol_north_to_south.yaml](scenarios/planning/patrol_north_to_south.yaml) | Visit a checkpoint in the central passage, then reach the south end. |
 | Relocate a swivel chair | [relocate_swivel_chair.yaml](scenarios/planning/relocate_swivel_chair.yaml) | Approach from the open north aisle, pick up the chair, and stage it by the cabinets. |
 | Relocate a shifted swivel chair | [relocate_swivel_chair_shifted.yaml](scenarios/planning/relocate_swivel_chair_shifted.yaml) | Repeat the chair mission with a different starting position for the chair. |
 | Deliver a supply box | [deliver_supply_box.yaml](scenarios/planning/deliver_supply_box.yaml) | Follow the route, inspect the box, pick it up, and set it down by the far-east desk. |
@@ -50,8 +53,15 @@ Then run in the terminal.
 
 ```bash
 make build-chat
+```
+
+```bash
 make chat
-# Optional custom scene and agent settings
+```
+
+Optional custom scene and agent settings:
+
+```bash
 make chat SCENARIO=scenarios/chat/my_scene.yaml CHAT_AGENT_CONFIG=config/my-chat/agent_config.yaml
 ```
 
@@ -80,8 +90,15 @@ Rebuild the core image to install the Scenario Editor, then start from a saved s
 
 ```bash
 make build
+```
+
+```bash
 make edit-scenario DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
-# Or edit an existing mission
+```
+
+Or edit an existing mission:
+
+```bash
 make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
 ```
 
@@ -93,8 +110,19 @@ Use the `full` image and select the `physics` simulator. The default `minimalist
 
 ```bash
 make build PROFILE=full
+```
+
+```bash
 make run PROFILE=full SIMULATOR=physics SCENARIO=scenarios/validation/inspect_and_relocate.yaml
 ```
+
+Spot uses CHAMP for walking. During low picks and placements, it crouches before reaching. After picking, it returns upright with the gripper raised, and RViz shows the virtual object at the gripper. See the [headless Spot checks](docs/VALIDATION.md#check-spot-walking-and-manipulation).
+
+Use the [short motion scenarios](docs/VALIDATION.md#run-a-short-motion-scenario) to watch Spot turn in place or carry an object between stations at two reach heights.
+
+Try the [optional spline follower](docs/VALIDATION.md#compare-waypoint-and-spline-following) on a longer route with `PATH_FOLLOWER=bezier SMOOTHNESS=0.5`.
+
+Spot's [physics speed limits](config/physics/spot.yaml) apply to all Gazebo followers. Use [a separate limits file](docs/VALIDATION.md#test-higher-physics-speeds) to compare speeds on the same scenario.
 
 Both backends accept the same scenario files. The `VISUALIZATION` and `SIMULATOR` command-line settings override the YAML for a single run.
 

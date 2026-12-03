@@ -13,8 +13,8 @@ for directory in ("config", "data/worlds", "scenarios", "examples", "tests/fixtu
     for source in Path(directory).rglob("*.yaml"):
         yaml.safe_load(source.read_text(encoding="utf-8"))
 yaml.safe_load(Path("compose.yaml").read_text())
-yaml.safe_load(Path("compose.visualization.yaml").read_text())
-yaml.safe_load(Path("compose.chat.yaml").read_text())
+yaml.safe_load(Path("docker/compose.visualization.yaml").read_text())
+yaml.safe_load(Path("docker/compose.chat.yaml").read_text())
 parse("src/spark_navigation_sim/package.xml")
 parse("visualization/spark_rviz_ready/package.xml")
 parse("visualization/spark_rviz_ready/plugins.xml")

@@ -1,0 +1,11 @@
+schema_version: 1
+scenario_id: walk_and_turn
+dsg: ../../tests/fixtures/scenes/scene_graph.json
+world: ../../tests/fixtures/worlds/office_loop.yaml
+initial_state:
+  robot_pose: {x: 0.0, y: 0.0, yaw: 0.0}
+max_duration_s: 90
+actions: ../../examples/action_sequences/walk_and_turn.yaml
+expected:
+  terminal_status: SUCCESS
+  reason: inspection_completed

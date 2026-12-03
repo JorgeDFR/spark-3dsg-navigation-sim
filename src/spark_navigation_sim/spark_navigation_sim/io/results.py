@@ -28,6 +28,11 @@ def write_jsonl(path: Path, rows) -> None:
             stream.write(json.dumps(row, sort_keys=True) + "\n")
 
 
+def locked_repositories(root: Path, feature: str) -> dict:
+    path = root / "dependencies" / feature / "sources.lock.repos"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["repositories"]
+
+
 class RunRecorder:
     def __init__(self, output: Path, root: Path, scenario: Scenario, *, scratch: Path | None = None, chat=False):
         self.started = time.monotonic()
@@ -48,17 +53,22 @@ class RunRecorder:
                 (self.directory / f"resolved_{name}.yaml").write_text(
                     yaml.safe_dump(data), encoding="utf-8"
                 )
-        locks = {"core": "v1.lock.repos"}
+        # Keep the existing run metadata groups when reading the consolidated locks.
+        lock_data = {"core": {"repositories": locked_repositories(root, "robot-interface")}}
         settings = scenario.settings
-        if scenario.graph is not None or settings.visualization == "rviz":
-            locks["graph"] = "graph.lock.repos"
+        uses_graph = scenario.graph is not None or settings.visualization == "rviz"
+        uses_visualization = settings.visualization == "rviz" or settings.simulator == "physics"
+        if uses_graph or uses_visualization:
+            visualization = locked_repositories(root, "scene-graph")
+            graph = {name: visualization.pop(name) for name in ("hydra", "spark_dsg")}
+            if uses_graph:
+                lock_data["graph"] = {"repositories": graph}
+            if uses_visualization:
+                lock_data["visualization"] = {"repositories": visualization}
         if scenario.goal is not None or chat:
-            locks["planner"] = "planner.lock.repos"
-            locks["heracles"] = "heracles.lock.repos"
-        if settings.visualization == "rviz" or settings.simulator == "physics":
-            locks["visualization"] = "visualization.lock.repos"
-        lock_data = {name: yaml.safe_load((root / "dependencies/locks" / path).read_text())
-                     for name, path in locks.items()}
+            planner = locked_repositories(root, "planning")
+            lock_data["heracles"] = {"repositories": {"heracles": planner.pop("heracles")}}
+            lock_data["planner"] = {"repositories": planner}
         self.metadata = {
             "command": sys.argv, **asdict(settings), "pddl_goal": scenario.goal,
             "graph_source": "heracles" if scenario.goal is not None or chat else None,
