@@ -7,6 +7,8 @@ initial_state:
     x: 15.267777442932129
     y: 30.605552673339844
     yaw: -1.0097147536998048
+  object_positions:
+    o380: {x: 19.95, y: 29.35, z: 1.2526881390429558}
 max_duration_s: 260
 actions: ../../examples/action_sequences/inspect_and_relocate.yaml
 expected:

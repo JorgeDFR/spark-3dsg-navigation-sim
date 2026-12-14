@@ -1,5 +1,6 @@
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -52,6 +53,13 @@ QJsonValue number(QLineEdit * field)
   bool ok = false;
   const double value = field->text().toDouble(&ok);
   return ok && std::isfinite(value) ? QJsonValue(value) : QJsonValue();
+}
+
+QJsonValue optional_number(QLineEdit * field)
+{
+  const auto value = number(field);
+  return value.isDouble() || field->text().trimmed().isEmpty() ?
+         value : QJsonValue(field->text());
 }
 
 QJsonValue tick(QLineEdit * field)
@@ -129,18 +137,12 @@ public:
     layout->addWidget(tabs_);
     build_start();
     build_goals();
+    build_objects();
     build_events();
-    auto * settings = new QFormLayout();
-    name_ = new QLineEdit(this);
-    duration_ = new QLineEdit(this);
-    replanning_ = new QCheckBox("Enable replanning", this);
-    settings->addRow("Scenario name", name_);
-    settings->addRow("Duration (s)", duration_);
-    settings->addRow(replanning_);
-    layout->addLayout(settings);
+    build_world();
+    build_run();
     auto * actions = new QHBoxLayout();
     layout->addLayout(actions);
-    button(actions, "Apply Settings", [this]() {send(settings_request());});
     button(actions, "Reset Draft", [this]() {
       if (confirm_discard()) {
         send({{"action", "reset"}});
@@ -260,7 +262,48 @@ private:
   QJsonObject settings_request() const
   {
     return {{"action", "settings"}, {"name", name_->text()},
-      {"duration", number(duration_)}, {"replanning", replanning_->isChecked()}};
+      {"duration", number(duration_)}, {"replanning", replanning_->isChecked()},
+      {"simulator", simulator_->currentData().toString()},
+      {"path_follower", follower_->currentData().toString()},
+      {"smoothness", smoothness_->isEnabled() ? optional_number(smoothness_) : QJsonValue()},
+      {"manipulation_graph", write_back_->isChecked() ? "write_back" : "unchanged"}};
+  }
+
+  void build_run()
+  {
+    auto * tab = new QWidget(tabs_);
+    auto * layout = new QVBoxLayout(tab);
+    auto * form = new QFormLayout();
+    name_ = new QLineEdit(tab);
+    duration_ = new QLineEdit(tab);
+    simulator_ = new QComboBox(tab);
+    simulator_->addItem("Minimalist", "minimalist");
+    simulator_->addItem("Gazebo physics", "physics");
+    follower_ = new QComboBox(tab);
+    follower_->addItem("Waypoint", "waypoint");
+    follower_->addItem("Bézier", "bezier");
+    follower_->addItem("B-spline", "bspline");
+    smoothness_ = new QLineEdit(tab);
+    smoothness_->setPlaceholderText("Default 0.5");
+    smoothness_->setEnabled(false);
+    connect(follower_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+      smoothness_->setEnabled(index > 0);
+    });
+    write_back_ = new QCheckBox("Write manipulation results to the graph", tab);
+    replanning_ = new QCheckBox("Enable replanning", tab);
+    form->addRow("Scenario name", name_);
+    form->addRow("Duration (s)", duration_);
+    form->addRow("Simulator", simulator_);
+    form->addRow("Path follower", follower_);
+    form->addRow("Smoothness (0–1)", smoothness_);
+    form->addRow(replanning_);
+    form->addRow(write_back_);
+    layout->addLayout(form);
+    auto * buttons = new QHBoxLayout();
+    button(buttons, "Apply Settings", [this]() {send(settings_request());});
+    layout->addLayout(buttons);
+    layout->addStretch();
+    tabs_->addTab(tab, "Run");
   }
 
   void build_start()
@@ -328,7 +371,9 @@ private:
       pick_[i] = new QPushButton("Pick in View", tab);
       connect(pick_[i], &QPushButton::clicked, this, [this, i]() {
         active_target_ = static_cast<int>(i);
-        send({{"action", "mode"}, {"mode", kinds()[i]}});
+        const auto mode = predicate_->currentData().toString() == "suspicious" ?
+          QString("inspection") : kinds()[i];
+        send({{"action", "mode"}, {"mode", mode}});
       });
       auto * row = new QHBoxLayout();
       row->addWidget(target_[i], 1);
@@ -367,6 +412,11 @@ private:
     goal_->setReadOnly(true);
     goal_->setMaximumHeight(95);
     layout->addWidget(goal_);
+    plan_preview_ = new QPlainTextEdit(tab);
+    plan_preview_->setReadOnly(true);
+    plan_preview_->setMaximumHeight(110);
+    plan_preview_->hide();
+    layout->addWidget(plan_preview_);
     layout->addStretch();
     connect(predicate_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
       negate_->setChecked(false);
@@ -423,7 +473,8 @@ private:
       target_[i]->clear();
       target_[i]->setEnabled(!types[i].isEmpty());
       pick_[i]->setEnabled(!types[i].isEmpty());
-      const auto symbols = symbols_.value(types[i]).toArray();
+      const auto symbols = i == 0 && predicate_->currentData().toString() == "suspicious" ?
+        inspectable_ : symbols_.value(types[i]).toArray();
       QStringList ids;
       for (const auto & value : symbols) {
         ids.append(value.toString());
@@ -436,6 +487,210 @@ private:
       }
     }
     update_effect();
+  }
+
+  void build_objects()
+  {
+    objects_tab_ = new QWidget(tabs_);
+    auto * layout = new QVBoxLayout(objects_tab_);
+    auto * form = new QFormLayout();
+    object_ = new QComboBox(objects_tab_);
+    object_->setEditable(true);
+    object_->setInsertPolicy(QComboBox::NoInsert);
+    object_->completer()->setCompletionMode(QCompleter::PopupCompletion);
+    object_->completer()->setFilterMode(Qt::MatchContains);
+    connect(object_, qOverload<int>(&QComboBox::activated), this, [this](int) {
+      show_object();
+      send({{"action", "select"}, {"kind", "object"}, {"name", object_->currentData().toString()}});
+    });
+    auto * selection = new QHBoxLayout();
+    selection->addWidget(object_, 1);
+    button(selection, "Pick in View", [this]() {send({{"action", "mode"}, {"mode", "object"}});});
+    form->addRow("Object", selection);
+    object_status_ = new QLabel(objects_tab_);
+    object_status_->setWordWrap(true);
+    form->addRow(object_status_);
+    position_tools_ = new QWidget(objects_tab_);
+    auto * position_form = new QFormLayout(position_tools_);
+    position_form->setContentsMargins(0, 0, 0, 0);
+    position_form->addRow("Starting XYZ (m)", triplet(position_tools_, object_position_));
+    auto * position_buttons = new QHBoxLayout();
+    button(position_buttons, "Pick Position in View", [this]() {
+      send({{"action", "mode"}, {"mode", "object_position"},
+        {"name", object_->currentData().toString()}});
+    });
+    button(position_buttons, "Apply Position", [this]() {
+      send({{"action", "object_position"}, {"name", object_->currentData().toString()},
+        {"position", vector_values(object_position_)}});
+    });
+    button(position_buttons, "Clear Override", [this]() {
+      send({{"action", "object_position"}, {"name", object_->currentData().toString()},
+        {"position", QJsonValue()}});
+    });
+    position_form->addRow(position_buttons);
+    form->addRow(position_tools_);
+    layout->addLayout(form);
+
+    rule_tools_ = new QWidget(objects_tab_);
+    auto * rule_form = new QFormLayout(rule_tools_);
+    rule_form->setContentsMargins(0, 0, 0, 0);
+    rule_type_ = new QComboBox(rule_tools_);
+    rule_type_->addItem("Label", "label");
+    rule_type_->addItem("Object symbol", "symbol");
+    rule_match_ = new QComboBox(rule_tools_);
+    rule_match_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    suspicious_ = new QComboBox(rule_tools_);
+    manipulable_ = new QComboBox(rule_tools_);
+    for (auto * field : {suspicious_, manipulable_}) {
+      field->addItem("Inherit");
+      field->addItem("Yes", true);
+      field->addItem("No", false);
+    }
+    rule_form->addRow("Rule applies to", rule_type_);
+    rule_form->addRow("Match", rule_match_);
+    rule_form->addRow("Suspicious", suspicious_);
+    rule_form->addRow("Manipulable", manipulable_);
+    auto * rule_buttons = new QHBoxLayout();
+    auto send_rule = [this](const QJsonObject & flags) {
+        send({{"action", "interaction_rule"}, {"type", rule_type_->currentData().toString()},
+          {"match", rule_match_->currentText()}, {"flags", flags}});
+      };
+    button(rule_buttons, "Apply Rule", [this, send_rule]() {
+      QJsonObject flags;
+      const auto suspicious = QJsonValue::fromVariant(suspicious_->currentData());
+      const auto manipulable = QJsonValue::fromVariant(manipulable_->currentData());
+      if (suspicious.isBool()) {
+        flags.insert("suspicious", suspicious);
+      }
+      if (manipulable.isBool()) {
+        flags.insert("manipulable", manipulable);
+      }
+      send_rule(flags);
+    });
+    button(rule_buttons, "Clear Rule", [send_rule]() {send_rule({});});
+    rule_form->addRow(rule_buttons);
+    layout->addWidget(rule_tools_);
+    connect(rule_type_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+      refresh_rule_matches();
+    });
+    connect(rule_match_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+      show_rule();
+    });
+    layout->addStretch();
+    show_object();
+    tabs_->addTab(objects_tab_, "Objects");
+  }
+
+  void show_object()
+  {
+    const auto object = objects_.value(object_->currentData().toString()).toObject();
+    const bool present = !object.isEmpty();
+    position_tools_->setEnabled(present);
+    if (present) {
+      set_vector(object_position_, object.value("position").toObject());
+    } else {
+      for (auto * field : object_position_) {
+        field->clear();
+      }
+    }
+    show_object_flags();
+  }
+
+  void show_object_flags()
+  {
+    const auto object = objects_.value(object_->currentData().toString()).toObject();
+    object_status_->setText(object.isEmpty() || rule_tools_->isHidden() ? QString() :
+      QString("Suspicious: %1 · Manipulable: %2")
+      .arg(object.value("suspicious").toBool() ? "yes" : "no",
+        object.value("manipulable").toBool() ? "yes" : "no"));
+  }
+
+  void show_rule()
+  {
+    QJsonObject flags;
+    for (const auto & value : interaction_rules_) {
+      const auto rule = value.toObject();
+      if (rule.value("type").toString() == rule_type_->currentData().toString() &&
+        rule.value("match").toString() == rule_match_->currentText())
+      {
+        flags = rule.value("flags").toObject();
+        break;
+      }
+    }
+    const auto suspicious = flags.value("suspicious");
+    const auto manipulable = flags.value("manipulable");
+    suspicious_->setCurrentIndex(suspicious.isBool() ? suspicious_->findData(suspicious.toBool()) : 0);
+    manipulable_->setCurrentIndex(manipulable.isBool() ? manipulable_->findData(manipulable.toBool()) : 0);
+  }
+
+  void refresh_rule_matches()
+  {
+    const auto previous = rule_match_->currentText();
+    const QSignalBlocker block(rule_match_);
+    rule_match_->clear();
+    if (rule_type_->currentData().toString() == "label") {
+      for (const auto & value : labels_) {
+        rule_match_->addItem(value.toString());
+      }
+    } else {
+      rule_match_->addItems(objects_.keys());
+    }
+    const auto current = objects_.value(object_->currentData().toString()).toObject();
+    const auto match = rule_type_->currentData().toString() == "label" ?
+      current.value("label").toString() : object_->currentData().toString();
+    const auto index = rule_match_->findText(previous);
+    const auto object_index = rule_match_->findText(match);
+    rule_match_->setCurrentIndex(index >= 0 ? index : (object_index >= 0 ? object_index : 0));
+    show_rule();
+  }
+
+  void build_world()
+  {
+    auto * tab = new QWidget(tabs_);
+    auto * layout = new QVBoxLayout(tab);
+    auto * form = new QFormLayout();
+    world_mode_ = new QComboBox(tab);
+    world_mode_->addItem("World YAML", "file");
+    world_mode_->addItem("Mesh-aware generation", "mesh_aware");
+    world_mode_->addItem("Legacy generation", "legacy");
+    form->addRow("Source", world_mode_);
+    world_path_ = new QLineEdit(tab);
+    auto * path = new QHBoxLayout();
+    path->addWidget(world_path_, 1);
+    world_browse_ = button(path, "Browse…", [this]() {
+      const auto file = QFileDialog::getOpenFileName(
+        this, "Open world", "/home/spark/data/worlds", "World YAML (*.yaml *.yml)");
+      if (!file.isEmpty()) {
+        world_path_->setText(file);
+      }
+    });
+    form->addRow("World YAML", path);
+    world_radius_ = new QLineEdit(tab);
+    form->addRow("Footprint radius (m)", world_radius_);
+    layout->addLayout(form);
+    connect(world_mode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+      update_world_fields();
+    });
+    auto * buttons = new QHBoxLayout();
+    button(buttons, "Apply World", [this]() {
+      send({{"action", "world"}, {"source", world_mode_->currentData().toString()},
+        {"path", world_path_->text().trimmed()}, {"radius", optional_number(world_radius_)}});
+    });
+    layout->addLayout(buttons);
+    world_info_ = new QLabel(tab);
+    world_info_->setWordWrap(true);
+    layout->addWidget(world_info_);
+    layout->addStretch();
+    update_world_fields();
+    tabs_->addTab(tab, "World");
+  }
+
+  void update_world_fields()
+  {
+    const bool file = world_mode_->currentData().toString() == "file";
+    world_path_->setEnabled(file);
+    world_browse_->setEnabled(file);
+    world_radius_->setEnabled(!file);
   }
 
   void build_events()
@@ -613,6 +868,114 @@ private:
     }
   }
 
+  void update_run(const QJsonObject & state, bool reset)
+  {
+    if (reset || state.value("name") != previous_.value("name")) {
+      name_->setText(state.value("name").toString());
+    }
+    if (reset || state.value("duration") != previous_.value("duration")) {
+      duration_->setText(format_number(state.value("duration").toDouble()));
+    }
+    if (reset || state.value("replanning") != previous_.value("replanning")) {
+      replanning_->setChecked(state.value("replanning").toBool());
+    }
+    if (reset || state.value("simulator") != previous_.value("simulator")) {
+      simulator_->setCurrentIndex(simulator_->findData(state.value("simulator").toString()));
+    }
+    if (reset || state.value("path_follower") != previous_.value("path_follower")) {
+      follower_->setCurrentIndex(follower_->findData(state.value("path_follower").toString()));
+    }
+    if (reset || state.value("smoothness") != previous_.value("smoothness")) {
+      const auto smoothness = state.value("smoothness");
+      smoothness_->setText(smoothness.isDouble() ? format_number(smoothness.toDouble()) : QString());
+    }
+    if (reset || state.value("manipulation_graph") != previous_.value("manipulation_graph")) {
+      write_back_->setChecked(state.value("manipulation_graph").toString() == "write_back");
+    }
+    const bool planning = state.value("can_replan").toBool();
+    replanning_->setEnabled(planning);
+    write_back_->setEnabled(planning);
+  }
+
+  void update_objects(const QJsonObject & state, bool reset, const QString & status)
+  {
+    const auto old_id = object_->currentData().toString();
+    const auto old_position = objects_.value(old_id).toObject().value("position");
+    const auto objects = state.value("objects").toObject();
+    const bool catalog_changed = reset || objects.keys() != objects_.keys();
+    objects_ = objects;
+    if (catalog_changed) {
+      const QSignalBlocker block(object_);
+      object_->clear();
+      for (auto item = objects_.constBegin(); item != objects_.constEnd(); ++item) {
+        const auto label = item.value().toObject().value("label").toString();
+        object_->addItem(label.isEmpty() ? item.key() : label + " [" + item.key() + "]", item.key());
+      }
+      object_->setCurrentIndex(reset ? -1 : object_->findData(old_id));
+    }
+    const auto selected = state.value("selection").toArray();
+    if (tabs_->currentWidget() == objects_tab_ && selected.size() == 2 &&
+      selected.at(0).toString() == "object" && status.startsWith("Selected "))
+    {
+      const QSignalBlocker block(object_);
+      object_->setCurrentIndex(object_->findData(selected.at(1).toString()));
+    }
+    const auto labels = state.value("labels").toArray();
+    const bool matches_changed = catalog_changed || labels != labels_;
+    const auto rules = state.value("interaction_rules").toArray();
+    const bool rules_changed = rules != interaction_rules_;
+    labels_ = labels;
+    interaction_rules_ = rules;
+    rule_tools_->setVisible(state.value("can_replan").toBool() || state.value("chat").toBool());
+    const auto id = object_->currentData().toString();
+    if (matches_changed) {
+      refresh_rule_matches();
+    } else if (old_id != id && !id.isEmpty()) {
+      const auto match = rule_type_->currentData().toString() == "label" ?
+        objects_.value(id).toObject().value("label").toString() : id;
+      const auto index = rule_match_->findText(match);
+      if (index >= 0) {
+        rule_match_->setCurrentIndex(index);
+      }
+    } else if (rules_changed || status == "Object interaction rule updated") {
+      show_rule();
+    }
+    if (catalog_changed || old_id != id || status == "Object position updated" ||
+      old_position != objects_.value(id).toObject().value("position"))
+    {
+      show_object();
+    } else {
+      show_object_flags();
+    }
+    const auto picked = state.value("object_point").toArray();
+    if (picked.size() == 3 && status.startsWith("Object position picked")) {
+      set_vector(object_position_, {{"x", picked.at(0)}, {"y", picked.at(1)}, {"z", picked.at(2)}});
+    }
+  }
+
+  void update_world(const QJsonObject & state, bool reset, const QString & status)
+  {
+    const auto path = state.value("world_path").toString();
+    const auto generation = state.value("world_generation").toObject();
+    if (reset || status.startsWith("World applied") ||
+      state.value("world_path") != previous_.value("world_path") ||
+      state.value("world_generation") != previous_.value("world_generation"))
+    {
+      const auto mode = path.isEmpty() ? generation.value("mode").toString("mesh_aware") :
+        QString("file");
+      world_mode_->setCurrentIndex(world_mode_->findData(mode));
+      world_path_->setText(path);
+      const auto radius = generation.value("footprint_radius_m");
+      world_radius_->setText(radius.isDouble() ? format_number(radius.toDouble()) : QString());
+    }
+    const auto info = state.value("world_info").toObject();
+    world_radius_->setPlaceholderText("Default");
+    world_info_->setText(QString("%1 waypoints · %2 edges · %3 m footprint radius\n%4")
+      .arg(info.value("waypoints").toInt()).arg(info.value("edges").toInt())
+      .arg(format_number(info.value("radius").toDouble()))
+      .arg(info.value("source").toString()));
+  }
+
   void update(const QJsonObject & state)
   {
     if (state.isEmpty()) {
@@ -641,16 +1004,9 @@ private:
         pose_[i]->setText(format_number(pose.value(keys[i]).toDouble()));
       }
     }
-    if (reset || state.value("name") != previous_.value("name")) {
-      name_->setText(state.value("name").toString());
-    }
-    if (reset || state.value("duration") != previous_.value("duration")) {
-      duration_->setText(format_number(state.value("duration").toDouble()));
-    }
-    if (reset || state.value("replanning") != previous_.value("replanning")) {
-      replanning_->setChecked(state.value("replanning").toBool());
-    }
-    replanning_->setEnabled(state.value("can_replan").toBool());
+    update_run(state, reset);
+    update_objects(state, reset, status);
+    update_world(state, reset, status);
     check_->setEnabled(state.value("planner_check").toBool());
     overwrite_->setEnabled(state.value("can_overwrite").toBool());
 
@@ -664,20 +1020,28 @@ private:
     goal_->setVisible(!state.value("goal").toString().isEmpty());
     const auto scripted = state.value("scripted").toString();
     goal_message_->setVisible(!editable);
-    if (!editable) {
+    if (state.value("chat").toBool()) {
+      goal_message_->setText("Enter the goal when you run make chat.");
+    } else if (!editable) {
       goal_message_->setText(scripted.isEmpty() ? "This PDDL expression is preserved as written." :
         "Scripted actions: " + scripted + "\nEdit the referenced action file to change the sequence.");
     }
-    if (reset || state.value("symbols").toObject() != symbols_) {
+    if (reset || state.value("symbols").toObject() != symbols_ ||
+      state.value("inspectable").toArray() != inspectable_)
+    {
       symbols_ = state.value("symbols").toObject();
+      inspectable_ = state.value("inspectable").toArray();
       refresh_targets();
     }
     const auto selected = state.value("selection").toArray();
-    if (selected.size() == 2 && status.startsWith("Selected ")) {
+    if (tabs_->tabText(tabs_->currentIndex()) == "Goals" && selected.size() == 2 &&
+      status.startsWith("Selected "))
+    {
       const auto types = kinds();
       for (int i : {active_target_, 1 - active_target_}) {
-        if (types[i] == selected[0].toString()) {
-          target_[i]->setCurrentText(selected[1].toString());
+        const auto index = target_[i]->findText(selected.at(1).toString());
+        if (types[i] == selected.at(0).toString() && index >= 0) {
+          target_[i]->setCurrentIndex(index);
           break;
         }
       }
@@ -689,6 +1053,14 @@ private:
     update_list(clauses_, clauses);
     if (state.value("goal") != previous_.value("goal")) {
       goal_->setPlainText(state.value("goal").toString());
+    }
+    if (state.value("plan_actions") != previous_.value("plan_actions")) {
+      QStringList actions;
+      for (const auto & value : state.value("plan_actions").toArray()) {
+        actions.append(value.toString());
+      }
+      plan_preview_->setPlainText(actions.join("\n"));
+      plan_preview_->setVisible(!actions.isEmpty());
     }
 
     const auto new_events = state.value("events").toArray();
@@ -740,6 +1112,22 @@ private:
   QLabel * effect_;
   QListWidget * clauses_;
   QPlainTextEdit * goal_;
+  QPlainTextEdit * plan_preview_;
+  QWidget * objects_tab_;
+  QComboBox * object_;
+  QLabel * object_status_;
+  QWidget * position_tools_;
+  std::array<QLineEdit *, 3> object_position_;
+  QWidget * rule_tools_;
+  QComboBox * rule_type_;
+  QComboBox * rule_match_;
+  QComboBox * suspicious_;
+  QComboBox * manipulable_;
+  QComboBox * world_mode_;
+  QLineEdit * world_path_;
+  QPushButton * world_browse_;
+  QLineEdit * world_radius_;
+  QLabel * world_info_;
   QListWidget * event_list_;
   QComboBox * type_;
   QLineEdit * time_;
@@ -754,11 +1142,19 @@ private:
   QLineEdit * name_;
   QLineEdit * duration_;
   QCheckBox * replanning_;
+  QComboBox * simulator_;
+  QComboBox * follower_;
+  QLineEdit * smoothness_;
+  QCheckBox * write_back_;
   QPushButton * check_;
   QPushButton * overwrite_;
   QLabel * warning_;
   QLabel * status_;
   QJsonObject symbols_;
+  QJsonObject objects_;
+  QJsonArray labels_;
+  QJsonArray interaction_rules_;
+  QJsonArray inspectable_;
   QJsonArray events_;
   QJsonObject previous_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr commands_;

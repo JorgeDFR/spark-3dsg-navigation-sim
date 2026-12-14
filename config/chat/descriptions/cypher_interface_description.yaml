@@ -45,11 +45,7 @@ interface_description: |
       - Holding: [:HOLDS] connects a Robot to an Object it is directly gripping.
         For example, (robot)-[:HOLDS]->(box) means the robot is carrying the box.
         The box's position follows the robot. Use robot.position for its current
-        location while held. The object's center and bbox_center record its last
-        resting position and update when the object is placed.
-        A pick removes the object's CONTAINS relationship and creates HOLDS.
-        A placement removes HOLDS and reattaches the object with CONTAINS to a
-        MeshPlace or Place of the same layer as its previous parent, when it had one.
+        location while held.
 
     Use case-sensitive node symbols, for example O383 and P189060.
     Submit a single read-only query, return selected properties, and limit listings to at most 50 rows.

@@ -1,4 +1,4 @@
-# Approach the swivel chair (o158) from P67044 and stage it by the nearby cabinets.
+# Approach the desk chair (o165) from P67044 and stage it by the nearby cabinets.
 schema_version: 1
 scenario_id: relocate_swivel_chair
 dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
@@ -8,7 +8,12 @@ initial_state:
     x: -4.0097575187683105
     y: 36.1109733581543
     yaw: -1.5436383292438345
+  object_interaction_flags:
+    - type: symbol
+      match: o165
+      flags: {suspicious: true}
 max_duration_s: 40
+manipulation_graph: write_back
 pddl_goal: >-
-  (and (object-in-place o158 p68900)
-       (not (object-in-place o158 p68305)))
+  (and (object-in-place o165 p68900)
+       (not (object-in-place o165 p67045)))

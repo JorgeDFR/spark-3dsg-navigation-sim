@@ -1,3 +1,4 @@
+from dataclasses import replace
 from math import cos, dist, sin
 from pathlib import Path
 from types import SimpleNamespace
@@ -225,11 +226,13 @@ def test_spline_loop_scene_matches_world():
     }
 
 
-def test_office_bezier_uses_uncertified_route_with_varying_elevation():
+def test_office_bezier_respects_the_generated_centerline_clearance():
     scenario = load_scenario(ROOT / "scenarios/validation/corridor_checkpoints.yaml")
-    sim = GazeboSimulation(scenario.world, (), smoothness=1)
+    certified = GazeboSimulation(scenario.world, (), smoothness=1)
+    idealized = GazeboSimulation(replace(scenario.world, certified_clearance_radius=None), (), smoothness=1)
     for action in scenario.plan.actions:
-        path = sim.follow_path(action)
+        assert [point[:2] for point in certified.follow_path(action)] == list(action.points)
+        path = idealized.follow_path(action)
         assert len(path) > len(action.points)
         assert path[0][:2] == action.points[0]
         assert path[-1][:2] == action.points[-1]

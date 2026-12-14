@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from math import isfinite
@@ -22,7 +23,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from ..domain.motion import STEP
 from ..io.diagnostics import export_diagnostics, show_log_tails
 from ..io.graph_io import load_snapshot
-from ..io.scenario_schema import InputError, load_yaml
+from ..io.scenario_schema import MESH_NAVIGATION, InputError, load_yaml
 from .marker_palette import ACTIVE_PATH, CARRIED_OBJECT, INACTIVE_PATH, PATH_OUTLINE, TASK_TARGET, WORLD_OBJECT
 from .processes import stop
 
@@ -60,11 +61,21 @@ def launch_hydra(profile, name, namespace, directory, processes, remaps=()):
 
 
 def start_scene_visualizer(profile_path, graph_path, graph, frame, namespace, directory, driver, processes, qos,
-                           *, graph_topic=None):
+                           *, graph_topic=None, world_data=None):
     profile = load_yaml(profile_path)
     plugins = profile.get("plugins", {})
     if not isinstance(plugins, dict) or any(not isinstance(plugin, dict) for plugin in plugins.values()):
         raise InputError(f"{profile_path}: plugins must map names to plugin configs")
+
+    if not graph_topic and world_data and world_data["navigation"]["source"] == MESH_NAVIGATION:
+        world_path = directory / "resolved_world.yaml"
+        world_path.write_text(yaml.safe_dump(world_data), encoding="utf-8")
+        graph_topic = f"{namespace}/mesh_navigation_{uuid4().hex}"
+        with (directory / "mesh_navigation.log").open("w") as log:
+            processes.append(subprocess.Popen([
+                sys.executable, "-m", "spark_navigation_sim.ros.graph_publisher_node",
+                "publish", str(graph_path), "--world", str(world_path), "--frame", frame, "--topic", graph_topic,
+            ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=directory))
 
     file_source = {"type": "GraphFromFile", "frame_id": frame, "filepath": str(graph_path.resolve())}
     name = "hydra_visualizer"
@@ -386,7 +397,7 @@ def rviz_session(scenario, options, driver, executor, robot, directory, *, graph
         graph = scenario.graph if scenario.graph is not None else load_snapshot(scenario.graph_path)[0]
         scene_displays, scene_topics, received_scene_topics = start_scene_visualizer(
             options.hydra_config, scenario.graph_path, graph, robot.map, namespace, directory, driver, processes, qos,
-            graph_topic=graph_topic,
+            graph_topic=graph_topic, world_data=scenario.world_data,
         )
         displays[:0] = scene_displays
         topics.extend(scene_topics)

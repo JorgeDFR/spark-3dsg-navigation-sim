@@ -1,3 +1,4 @@
+import json
 from math import dist
 from pathlib import Path
 
@@ -53,6 +54,42 @@ def test_generate_rejects_non_dsg_json(tmp_path):
         generate(path)
 
 
+def test_mesh_aware_generation_blocks_walls_and_keeps_routes_near_unknown_floor(tmp_path):
+    source = json.loads((ROOT / "tests/fixtures/scenes/scene_graph.json").read_text())
+    dsg = tmp_path / "mesh.json"
+    source.pop("mesh", None)
+    dsg.write_text(json.dumps(source))
+    with pytest.raises(InputError, match="requires an embedded triangle mesh"):
+        generate(dsg)
+
+    z = source["nodes"][0]["attributes"]["position"][2]
+    source["mesh"] = {
+        "points": [[-0.5, -0.10, z], [1.5, -0.10, z], [1.5, 1.5, z], [-0.5, 1.5, z],
+                   [0.5, 0.55, z], [0.5, 1.5, z], [0.5, 1.5, z + 1], [0.5, 0.55, z + 1]],
+        "faces": [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+    }
+    dsg.write_text(json.dumps(source))
+    generated, checksum = generate(dsg)
+    nav = generated["navigation"]
+    assert nav["source"] == "dsg_mesh_clearance"
+    assert nav["source_dsg_sha256"] == checksum
+    assert set(map(tuple, nav["edges"])) == {("P0", "P1"), ("P0", "P3"), ("P1", "P2")}
+    assert load_world(generated).certified_clearance_radius == 0.3
+    assert ["P2", "P3"] in generate(dsg, mode="legacy")[0]["navigation"]["edges"]
+
+    actions = ROOT / "tests/fixtures/actions/follow_route.yaml"
+    scenario = tmp_path / "mesh.yaml"
+    scenario.write_text(
+        "schema_version: 1\nscenario_id: mesh\nmax_duration_s: 12\ngenerate_world: true\n"
+        "world_generation: {footprint_radius_m: 0.25}\n"
+        "initial_state:\n  robot_pose: {x: 0, y: 0, yaw: 0}\n"
+        f"dsg: {dsg}\nactions: {actions}\n"
+    )
+    loaded = load_scenario(scenario)
+    assert loaded.world.robot.radius == loaded.world.certified_clearance_radius == 0.25
+    assert loaded.world_data["navigation"]["source"] == "dsg_mesh_clearance"
+
+
 @pytest.mark.parametrize(("name", "statuses", "reason", "min_distance"), [
     ("corridor_checkpoints", ("SUCCESS",) * 6, "waypoints_reached", 9),
     ("corridor_closure", ("SUCCESS",) * 4 + ("FAILED", "PREEMPTED"), "blocked_path", 6),
@@ -96,6 +133,7 @@ def test_scenario_can_generate_world_at_load_time(tmp_path):
     scenario = tmp_path / "scenario.yaml"
     scenario.write_text(
         "schema_version: 1\nscenario_id: generated\nmax_duration_s: 12\ngenerate_world: true\n"
+        "world_generation: {mode: legacy}\n"
         "initial_state:\n  robot_pose: {x: 1, y: 0, yaw: 1}\n"
         f"dsg: {ROOT / 'tests/fixtures/scenes/scene_graph.json'}\n"
         f"actions: {ROOT / 'tests/fixtures/actions/follow_route.yaml'}\n"
@@ -106,13 +144,13 @@ def test_scenario_can_generate_world_at_load_time(tmp_path):
     assert set(world.edges) == {("P0", "P1"), ("P0", "P3"), ("P1", "P2"), ("P2", "P3")}
 
 
-@pytest.mark.parametrize(("name", "pattern", "counts"), [
-    ("office", "uhumans*.json", (1472, 3859, 215)),
-    ("courtyard", "mit*.json", (571, 2387, 33)),
+@pytest.mark.parametrize(("name", "pattern", "mode", "counts"), [
+    ("office", "uhumans*.json", "mesh_aware", (1166, 2801, 177)),
+    ("courtyard", "mit*.json", "legacy", (571, 2387, 33)),
 ])
-def test_bundled_exports_match_source_snapshots(name, pattern, counts):
+def test_bundled_exports_match_source_snapshots(name, pattern, mode, counts):
     path = next((ROOT / "data/scenes/examples").glob(pattern))
-    world, _ = generate(path)
+    world, _ = generate(path, mode=mode)
     navigation = world["navigation"]
     assert (len(navigation["waypoints"]), len(navigation["edges"]), len(world["objects"])) == counts
     assert world == load_yaml(ROOT / "data/worlds" / f"{name}.yaml")

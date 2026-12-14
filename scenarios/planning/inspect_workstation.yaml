@@ -1,4 +1,4 @@
-# Approach the workstation and visually check its computer (o383).
+# Approach the workstation and visually check its monitor (o383).
 schema_version: 1
 scenario_id: inspect_workstation
 dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json

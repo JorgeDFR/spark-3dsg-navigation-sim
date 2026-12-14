@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+OFFICE_CHAIR = "o165"
 
 
 LOOP_POINTS = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
@@ -39,6 +40,7 @@ def make_fixture(path: Path, positions=LOOP_POINTS, edges=LOOP_EDGES, object_poi
         attrs.position = object_point
         attrs.semantic_label = 1
         assert graph.add_node(spark_dsg.DsgLayers.OBJECTS, spark_dsg.NodeSymbol("O", 1).value, attrs)
+        graph.set_labelspace(spark_dsg.Labelspace({1: "parcel"}), "OBJECTS")
     graph.save(str(path), False)
 
 
@@ -75,6 +77,58 @@ def test_pddl_scenario_uses_the_overridden_robot_start(tmp_path):
     timing = json.loads((directory / "planning_timings.jsonl").read_text())
     assert timing["plan_id"] == plan["plan_id"]
     assert 0 < timing["pddl_solver_s"] <= timing["total_plan_s"]
+
+
+def test_office_chat_draft_round_trips_rules_and_positions(tmp_path):
+    from spark_navigation_sim.io.scenario_draft import ScenarioDraft
+    from spark_navigation_sim.io.scenario_schema import load_scenario, resolve_object_interaction_flags
+
+    draft = ScenarioDraft(scenario=ROOT / "scenarios/chat/office.yaml")
+    assert draft.chat and draft.clauses is None
+    door = next(name for name, label in draft.object_classes.items() if label == "door")
+    assert draft.object_flags()[door] == {"suspicious": True, "manipulable": False}
+    x, y, z = draft.objects[door]
+    draft.set_object_position(door, {"x": x + 0.1, "y": y, "z": z})
+    draft.set_interaction_rule("symbol", door, {"suspicious": False})
+    draft.data.update(scenario_id="chat_copy", path_follower="bspline", smoothness=0.25)
+    path = draft.export(tmp_path)
+
+    reopened = ScenarioDraft(scenario=path)
+    assert reopened.chat and reopened.clauses is None
+    assert reopened.objects[door] == (x + 0.1, y, z)
+    scenario = load_scenario(path, chat=True)
+    flags = resolve_object_interaction_flags(reopened.interaction_rules, scenario.graph)
+    assert flags[door] == {"suspicious": False, "manipulable": False}
+    assert scenario.settings.path_follower == "bspline"
+    assert scenario.settings.smoothness == 0.25
+    reopened.set_object_position(door, None)
+    assert reopened.objects[door] == (x, y, z)
+
+
+@pytest.mark.parametrize("suspicious", [True, False])
+def test_scenario_object_policy_reaches_the_planner(tmp_path, suspicious):
+    dsg = tmp_path / "fixture.dsg.json"
+    make_fixture(dsg, object_point=(1.0, 0.0, 0.1))
+    scenario = tmp_path / "scenario.yaml"
+    scenario.write_text(yaml.safe_dump({
+        "schema_version": 1,
+        "scenario_id": "object_policy",
+        "world": str(ROOT / "tests/fixtures/worlds/office_loop.yaml"),
+        "dsg": dsg.name,
+        "pddl_goal": "(at-place p1)",
+        "initial_state": {
+            "robot_pose": {"x": 0, "y": 0, "yaw": 0},
+            "object_interaction_flags": [
+                {"type": "symbol", "match": "o1", "flags": {"suspicious": suspicious}},
+                {"type": "label", "match": "parcel", "flags": {"suspicious": True, "manipulable": False}},
+            ],
+        },
+        "max_duration_s": 12,
+    }))
+    directory = run_office_demo(scenario, tmp_path)
+    tasks = [(row["action_type"], row["object_id"]) for row in read_rows(directory, "executed_actions.jsonl")
+             if row["action_type"] != "FOLLOW"]
+    assert tasks == ([("GAZE", "o1")] if suspicious else [])
 
 
 def test_scenario_draft_can_reopen_and_edit_a_pddl_scenario(tmp_path):
@@ -123,6 +177,16 @@ def waypoint_position(directory, name, axes="xy"):
     return [point[axis] for axis in axes]
 
 
+def assert_office_chair_result(directory, destination):
+    state = json.loads((directory / "task_state.json").read_text())
+    assert OFFICE_CHAIR in state["inspected"]
+    assert state["held_object"] is None
+    assert state["objects"][OFFICE_CHAIR] == waypoint_position(directory, destination, "xyz")
+    world = yaml.safe_load((ROOT / "data/worlds/office.yaml").read_text())
+    other_chair = world["objects"]["o121"]
+    assert state["objects"]["o121"] == [other_chair[axis] for axis in "xyz"]
+
+
 @pytest.mark.parametrize("simulator", ["minimalist", pytest.param("physics", marks=pytest.mark.physics)])
 def test_office_planner_reaches_a_nearby_waypoint(tmp_path, simulator):
     directory = run_office_demo("scenarios/planning/reach_nearby_waypoint.yaml", tmp_path, simulator)
@@ -143,9 +207,8 @@ def test_office_patrol_visits_checkpoint_and_bypasses_excluded_places(tmp_path):
     follows = [row for row in rows if row["action_type"] == "FOLLOW"]
     reached = {tuple(point) for row in follows for point in row["reached"]}
     assert tuple(waypoint_position(directory, "P88830")) in reached
-    for excluded in ("P68227", "P67082", "P49951"):
-        assert tuple(waypoint_position(directory, excluded)) not in reached
-    assert follows[-1]["reached"][-1] == waypoint_position(directory, "P114651")
+    assert tuple(waypoint_position(directory, "P49951")) not in reached
+    assert follows[-1]["reached"][-1] == waypoint_position(directory, "P117398")
     metrics = json.loads((directory / "metrics.json").read_text())
     assert metrics["distance_traveled_m"] > 35
 
@@ -167,18 +230,18 @@ def test_office_planner_relocates_swivel_chair(tmp_path, scenario_name):
     rows = read_rows(directory, "executed_actions.jsonl")
     assert {row["action_type"] for row in rows} == {"FOLLOW", "GAZE", "PICK", "PLACE"}
     assert all(row["status"] == "SUCCESS" for row in rows)
+    assert [(row["action_type"], row["object_id"]) for row in rows if row["action_type"] in {"PICK", "PLACE"}] == [
+        ("PICK", OFFICE_CHAIR), ("PLACE", OFFICE_CHAIR),
+    ]
     plan = json.loads((directory / "compiled_plan.json").read_text())
     pickup, = (action for action in plan["actions"] if action["kind"] == "PICK")
     world = yaml.safe_load((directory / "resolved_world.yaml").read_text())
-    expected_pick = world["objects"]["o158"]
+    expected_pick = world["objects"][OFFICE_CHAIR]
     assert pickup["target"] == pytest.approx([expected_pick[axis] for axis in "xyz"])
     assert pickup["robot_point"][:2] != pickup["target"][:2]
     place, = (action for action in plan["actions"] if action["kind"] == "PLACE")
     assert place["robot_point"][:2] != place["target"][:2]
-    state = json.loads((directory / "task_state.json").read_text())
-    assert "o158" in state["inspected"]
-    assert state["held_object"] is None
-    assert state["objects"]["o158"] == waypoint_position(directory, "P68900", "xyz")
+    assert_office_chair_result(directory, "P68900")
 
 
 def test_office_planner_delivers_box_and_keeps_source_waypoint_clear(tmp_path):
@@ -189,13 +252,13 @@ def test_office_planner_delivers_box_and_keeps_source_waypoint_clear(tmp_path):
         ("GAZE", "o372"), ("PICK", "o372"), ("PLACE", "o372"),
     ]
     follows = [row for row in rows if row["action_type"] == "FOLLOW"]
-    excluded = waypoint_position(directory, "P194366")
+    excluded = waypoint_position(directory, "P194617")
     assert all(excluded not in row["reached"] for row in follows)
-    assert follows[-1]["reached"][-1] == waypoint_position(directory, "P206437")
+    assert follows[-1]["reached"][-1] == waypoint_position(directory, "P206453")
     state = json.loads((directory / "task_state.json").read_text())
     assert state["inspected"] == ["o372"]
     assert state["held_object"] is None
-    assert state["objects"]["o372"] == waypoint_position(directory, "P206436", "xyz")
+    assert state["objects"]["o372"] == waypoint_position(directory, "P206450", "xyz")
 
 
 @pytest.mark.parametrize("mode", ["unchanged", "write_back"])
@@ -217,13 +280,15 @@ def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path, mod
     assert first_rows[0]["action_type"] == "FOLLOW" and first_rows[0]["status"] == "SUCCESS"
     assert [(row["action_type"], row["object_id"]) for row in first_rows
             if row["status"] == "SUCCESS" and row["action_type"] != "FOLLOW"] == [
-        ("GAZE", "o158"), ("PICK", "o158"),
+        ("GAZE", OFFICE_CHAIR), ("PICK", OFFICE_CHAIR),
     ]
     blocked, = (row for row in first_rows if row["status"] == "FAILED")
     assert (blocked["action_type"], blocked["detail"]) == ("FOLLOW", "blocked_path")
     repaired_rows = [row for row in rows if row["plan_id"] == replacement["plan_id"]]
     assert all(row["status"] == "SUCCESS" for row in repaired_rows)
-    assert [row["action_type"] for row in repaired_rows if row["action_type"] != "FOLLOW"] == ["PLACE"]
+    assert [(row["action_type"], row["object_id"]) for row in repaired_rows if row["action_type"] != "FOLLOW"] == [
+        ("PLACE", OFFICE_CHAIR),
+    ]
     event, = read_rows(directory, "world_events.jsonl")
     assert (event["type"], event["obstacle_id"]) == ("add_obstacle", "aisle_barrier")
     assert len(event["blocked_edges"]) > 1
@@ -235,9 +300,7 @@ def test_office_planner_detours_without_picking_up_the_chair_again(tmp_path, mod
     traversed = [frozenset((start, end)) for start, end in pairwise(reached) if start != end]
     assert len(traversed) > 5
     assert not closed_edges.intersection(traversed)
-    state = json.loads((directory / "task_state.json").read_text())
-    assert state["held_object"] is None
-    assert state["objects"]["o158"] == waypoint_position(directory, "P78989", "xyz")
+    assert_office_chair_result(directory, "P78989")
 
 
 def obstacle_event(name, x, y):

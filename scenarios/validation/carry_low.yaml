@@ -4,7 +4,7 @@ dsg: ../../tests/fixtures/scenes/scene_graph.json
 world: ../../tests/fixtures/worlds/office_loop.yaml
 initial_state:
   robot_pose: {x: 0.0, y: 0.0, yaw: 0.0}
-  objects:
+  object_positions:
     parcel: {x: 0.50, y: 0.0, z: 0.05}
 max_duration_s: 90
 actions: ../../examples/action_sequences/carry_low.yaml

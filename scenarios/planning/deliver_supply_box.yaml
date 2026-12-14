@@ -9,9 +9,11 @@ initial_state:
     x: 19.306180953979492
     y: 28.190452575683594
     yaw: 2.0880009010816845
+  object_positions:
+    o372: {x: 19.43, y: 29.20, z: 1.21677205688075}
 max_duration_s: 75
 pddl_goal: >-
   (and (not (suspicious o372))
-       (object-in-place o372 p206436)
-       (not (visited-place p194366))
-       (at-place p206437))
+       (object-in-place o372 p206450)
+       (not (visited-place p194617))
+       (at-place p206453))

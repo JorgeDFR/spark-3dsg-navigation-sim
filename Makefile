@@ -30,7 +30,7 @@ EDITOR_SCENARIO = $(if $(filter command line environment,$(origin SCENARIO)),$(S
 INTEGRATION_PROFILE = $(if $(filter physics,$(TEST_SUITE)),full,$(PROFILE))
 INTEGRATION_SUITES = $(if $(filter all,$(TEST_SUITE)),tests/graph tests/planner $(if $(filter full,$(INTEGRATION_PROFILE)),tests/physics),tests/$(TEST_SUITE))
 
-.PHONY: build-chat chat clean-chat help check-compose build test smoke run edit-scenario validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-graph lock-dependencies clean core-only check-profile check-chat
+.PHONY: build-chat chat clean-chat help check-compose build test smoke run edit-dsg edit-scenario validate summarize shell lint interfaces inspect graph-publish test-integration generate-world resave-graph lock-dependencies clean core-only check-profile check-chat
 
 help: ## Show available commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -75,12 +75,21 @@ chat: check-chat ## Start chat and RViz with SIMULATOR=minimalist (default) or p
 clean-chat: ## Stop the chat Neo4j sidecar and keep session results
 	@$(CHAT_COMPOSE) --profile full down
 
+edit-dsg: export DSG := $(DSG)
+edit-dsg: core-only ## Edit object boxes and add objects in RViz with DSG=<container path>
+	@test -n "$$DSG" || { echo "Set DSG to a graph path inside the container, for example DSG=/home/spark/data/scenes/my_scene.json." >&2; exit 2; }
+	@test -n "$(DISPLAY)" -a -f "$(or $(XAUTHORITY),$(HOME)/.Xauthority)" || { echo "The graph editor requires DISPLAY and an Xauthority file. See the README RViz setup." >&2; exit 2; }
+	@COMPOSE_PROGRESS=quiet $(call run_service,core,-f compose.yaml -f docker/compose.visualization.yaml,--no-deps) \
+		python3 -m visualization.spark_dsg_editor "$$DSG"
+
 edit-scenario: core-only ## Open the RViz scenario editor with DSG=<container path> or SCENARIO=<path>
 	@test -n "$(DSG)$(EDITOR_SCENARIO)" && ! { test -n "$(DSG)" && test -n "$(EDITOR_SCENARIO)"; } || { echo "Set either DSG=<container path> or SCENARIO=<path>." >&2; exit 2; }
 	@test -n "$(DISPLAY)" -a -f "$(or $(XAUTHORITY),$(HOME)/.Xauthority)" || { echo "The Scenario Editor requires DISPLAY and an Xauthority file. See the README RViz setup." >&2; exit 2; }
 	@$(call run_service,core,-f compose.yaml -f docker/compose.visualization.yaml,$(if $(filter 1,$(EDITOR_CHECK)),,--no-deps)) \
 		python3 -m spark_navigation_sim.ros.scenario_editor \
 		$(if $(DSG),--dsg "$(DSG)") $(if $(EDITOR_SCENARIO),--scenario "$(patsubst output/%,/home/spark/output/%,$(EDITOR_SCENARIO))") \
+		$(if $(filter 1,$(EDITOR_CHAT)),--chat) $(if $(WORLD_MODE),--world-mode "$(WORLD_MODE)") \
+		$(if $(FOOTPRINT_RADIUS_M),--footprint-radius-m "$(FOOTPRINT_RADIUS_M)") \
 		$(if $(filter 1,$(EDITOR_CHECK)),--planner-check)
 
 validate: check-profile ## Validate SCENARIO and its referenced inputs
@@ -112,9 +121,10 @@ test-integration: check-profile ## Run headless integration suites (TEST_SUITE=a
 	@test -z "$(filter-out all graph planner physics,$(TEST_SUITE))" && test "$(words $(TEST_SUITE))" = 1
 	@$(call run_service,$(INTEGRATION_PROFILE),,$(if $(filter graph physics,$(TEST_SUITE)),--no-deps)) env TEST_DSG="$(DSG)" bash scripts/shell/run_pytest.sh integration-tests $(if $(filter core,$(INTEGRATION_PROFILE)),-m 'not physics') $(INTEGRATION_SUITES)
 
-generate-world: ## Export an idealized world from DSG
+generate-world: ## Export a mesh-aware world from DSG (WORLD_MODE=legacy for direct export)
 	@test -n "$(DSG)" || { echo "Set DSG=/home/spark/data/<file>" >&2; exit 2; }
-	@$(RUN_CORE) python3 -m spark_navigation_sim.io.world_generation "$(DSG)"
+	@$(RUN_CORE) python3 -m spark_navigation_sim.io.world_generation "$(DSG)" \
+		--mode "$(or $(WORLD_MODE),mesh_aware)" $(if $(FOOTPRINT_RADIUS_M),--footprint-radius-m "$(FOOTPRINT_RADIUS_M)")
 
 resave-graph: export DSG := $(DSG)
 resave-graph: ## Update DSG=<host path> in place using the core image's Spark-DSG encoder

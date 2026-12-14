@@ -26,8 +26,8 @@ Set `SCENARIO` to one of the paths below. Add `VISUALIZATION=none` to run it hea
 | --- | --- | --- |
 | Corridor checkpoints | [corridor_checkpoints.yaml](scenarios/validation/corridor_checkpoints.yaml) | Follow a scripted Office route. |
 | North-to-south patrol | [patrol_north_to_south.yaml](scenarios/planning/patrol_north_to_south.yaml) | Visit a checkpoint in the central passage, then reach the south end. |
-| Relocate a swivel chair | [relocate_swivel_chair.yaml](scenarios/planning/relocate_swivel_chair.yaml) | Approach from the open north aisle, pick up the chair, and stage it by the cabinets. |
-| Relocate a shifted swivel chair | [relocate_swivel_chair_shifted.yaml](scenarios/planning/relocate_swivel_chair_shifted.yaml) | Repeat the chair mission with a different starting position for the chair. |
+| Relocate a chair | [relocate_swivel_chair.yaml](scenarios/planning/relocate_swivel_chair.yaml) | Approach desk chair `o165` from the north aisle, inspect and pick it up, then stage it by the cabinets. |
+| Relocate a shifted chair | [relocate_swivel_chair_shifted.yaml](scenarios/planning/relocate_swivel_chair_shifted.yaml) | Repeat the chair mission with a different pickup position. |
 | Deliver a supply box | [deliver_supply_box.yaml](scenarios/planning/deliver_supply_box.yaml) | Follow the route, inspect the box, pick it up, and set it down by the far-east desk. |
 | Detour while carrying a chair | [detour_with_swivel_chair.yaml](scenarios/planning/detour_with_swivel_chair.yaml) | A timed barrier closes the direct aisle. RViz shows its orange box and the blocked edges in red as the robot replans around it. |
 
@@ -39,7 +39,7 @@ To add a timed barrier to your own mission, see [Schedule an obstacle](docs/SCEN
 make run SCENARIO=scenarios/planning/deliver_supply_box.yaml
 ```
 
-Planning runs import the scene graph into Heracles before **Ready to start**. RViz and the planner use that published graph. Set `initial_state.objects` to change starting locations or enable `manipulation_graph: write_back` to reflect successful picks and placements in the graph. [Set object starting positions](docs/SCENARIO_FORMAT.md#set-object-starting-positions) · [Configure manipulation write-back](docs/SCENARIO_FORMAT.md#choose-how-manipulation-updates-the-graph)
+Planning runs import the scene graph into Heracles before **Ready to start**. RViz and the planner use that published graph. [Set object starting positions](docs/SCENARIO_FORMAT.md#set-object-starting-positions) · [Set inspection and manipulation flags](docs/SCENARIO_FORMAT.md#set-object-inspection-and-manipulation-flags) · [Configure manipulation write-back](docs/SCENARIO_FORMAT.md#choose-how-manipulation-updates-the-graph)
 
 ## Chat Interface in RViz
 
@@ -71,13 +71,27 @@ Once the default Office scene opens in RViz, enter these prompts in the same cha
 
 | Enter in the chat | What to expect |
 | --- | --- |
-| `How many objects are in the scene?` | The scene graph contains 215 objects. |
-| `How many of each kind?` | A table lists counts for 27 object classes. |
+| `How many objects are in the scene?` | The scene graph contains 177 objects. |
+| `How many of each kind?` | A table lists counts for 23 object classes. |
 | `Highlight the cabinet that is in front of the robot.` | RViz outlines the cabinet directly ahead. |
 | `Pick up that cabinet and place it close to the bench on its left side.` | The agent may ask which bench and what “left side” refers to. |
 | `The one closest to the cabinet. When I said left side I meant left side of the cabinet.` | The planner previews a route to pick up the cabinet and place it near the bench. |
 | `/accept` | After you review the route in RViz, the robot executes it. The terminal reports the placement result. |
 
+
+## Edit a saved scene graph in RViz
+
+Build the core image and open the bundled Office graph.
+
+```bash
+make build
+```
+
+```bash
+make edit-dsg DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+```
+
+Each object shows its label and node symbol in the viewer. Select its dot to adjust the box, or right-click the selected dot to change its label or delete it. Use **Publish Point** to click where a new object's center should go. Save the edited graph with its mesh under `output/dsg-editor/`. [Controls, custom scenes, and saving](docs/SCENARIO_FORMAT.md#edit-object-boxes-and-add-objects-in-rviz)
 
 ## Create and edit scenarios in RViz
 
@@ -97,7 +111,7 @@ Or edit an existing mission:
 make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
 ```
 
-Set the start pose, compose a goal, and preview timed obstacles in the **Scenario Editor** panel. Name the mission and choose **Save Copy** to write it under `output/scenarios/`. [Scenario Editor workflow](docs/SCENARIO_FORMAT.md#create-and-edit-scenarios-in-rviz)
+Use the **Scenario Editor** to set the start pose, compose goals, edit object starting positions and interaction flags, and preview generated routes and timed obstacles. It also opens chat scenarios. Name the draft and choose **Save Copy** to write it under `output/scenarios/`. [Scenario Editor workflow](docs/SCENARIO_FORMAT.md#create-and-edit-scenarios-in-rviz)
 
 ## Run with Gazebo
 

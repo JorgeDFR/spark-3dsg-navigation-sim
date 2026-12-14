@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import spark_dsg
+import yaml
 from hydra_msgs.msg import DsgUpdate
 from omniplanner_msgs.msg import PddlGoalMsg, RegionPlanStatus, RegionReplanRequest
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -23,6 +24,8 @@ from ..adapters.dcist_messages import read_plan, write_plan
 from ..domain.motion import STEP
 from ..domain.planner_path import completed_source_actions, merge_follow_actions
 from ..io.graph_io import object_symbol
+from ..io.heracles_scene import HELD_OBJECT_PLANNING, OBJECT_PLANNING, set_planning_metadata
+from ..io.scenario_schema import MESH_NAVIGATION
 from .executor_node import RESULT_QOS
 from .graph_publisher_node import SnapshotPublisher
 from .plan_output import show_planning, show_timing
@@ -69,12 +72,17 @@ def heracles_session(scenario, directory, check_running, *, logs, chat=False):
             "/opt/heracles", "/opt/heracles-python", os.getenv("PYTHONPATH"),
         ))),
     }
+    world_args = []
+    if scenario.world_data["navigation"]["source"] == MESH_NAVIGATION:
+        world_path = directory / "resolved_world.yaml"
+        world_path.write_text(yaml.safe_dump(scenario.world_data), encoding="utf-8")
+        world_args = ["--world", str(world_path)]
     with log_path.open("w") as log:
         process = subprocess.Popen([
             sys.executable, str(Path("scripts/python/heracles_publisher.py").resolve()),
             str(directory / "resolved_scenario.yaml"), scenario.graph_checksum,
             scenario.world.robot.name, str(scenario.world.elevation(scenario.world.robot.initial)),
-            scenario.world.frame, topic, *(["--chat"] if chat else []),
+            scenario.world.frame, topic, *world_args, *(["--chat"] if chat else []),
         ], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=logs.parent)
 
     def check_publisher():
@@ -145,7 +153,8 @@ def planner_snapshot(updated, previous, held_object):
 
     # The live scene omits carried objects. OmniPlanner still looks up the
     # held goal symbol while grounding a replacement plan.
-    node_id = object_symbol(held_object).value
+    symbol = object_symbol(held_object)
+    node_id = symbol.value
     graph = spark_dsg.DynamicSceneGraph.from_binary(updated)
     if graph.find_node(node_id) is not None:
         return updated
@@ -153,6 +162,10 @@ def planner_snapshot(updated, previous, held_object):
     old_node = old_graph.get_node(node_id)
     if not graph.add_node("OBJECTS", node_id, old_node.attributes):
         raise RuntimeError(f"Could not retain held object {held_object} for OmniPlanner")
+    held_planning = graph.metadata.get().get(HELD_OBJECT_PLANNING, {})
+    if symbol.str(True) in held_planning:
+        set_planning_metadata(graph.get_node(node_id).attributes.metadata, OBJECT_PLANNING,
+                              held_planning[symbol.str(True)])
     return graph.to_binary(False)
 
 

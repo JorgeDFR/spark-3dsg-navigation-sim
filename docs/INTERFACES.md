@@ -44,6 +44,8 @@ The publisher sends a full `hydra_msgs/msg/DsgUpdate` snapshot on `/hilbert/sim/
 
 For a PDDL scenario, `make run` starts the Neo4j service and imports the scene into a dedicated Neo4j sidecar before execution. The publisher keeps the mesh-free Spark-DSG in memory and applies current Neo4j object state to each full `hydra_msgs/msg/DsgUpdate` at `HERACLES_PUBLISH_HZ` from `.env` (default 1 Hz). RViz reads the same topic the runner uses to supply the planner. Find `/hilbert/sim/heracles/graph_<run_id>` in the terminal or look up `heracles_topic` and `heracles_run_id` in the attempt’s `run_metadata.json`. Retry restores the initial graph on the same topic. Use one active scene per Bolt port. Normal shutdown removes its records. If a run is interrupted, the next launch replaces stale scene records in the temporary sidecar before loading the new scene.
 
+With a mesh-aware world, startup applies the generated waypoint IDs and edges to the in-memory MeshPlace layer before seeding Neo4j and publishing the first ROS snapshot. The run's `resolved_world.yaml` records the effective navigation and the source graph checksum. Use the original 3DSG with that world to reproduce the topology. [Generate a world from a 3DSG](SCENARIO_FORMAT.md#use-your-own-scene-graph)
+
 By default the runner forwards a single graph snapshot to
 `/hilbert/omniplanner_node/dsg_in` and executes one compiled plan. Set
 `replanning: true` in a PDDL scenario to forward graph updates and keep the
@@ -80,3 +82,15 @@ SET o.bbox_center = point({
 ```
 
 Position edits affect published graph belief. To apply a position to both the simulator and the planner at startup, use the scenario override. `make clean` stops Neo4j and discards its temporary data. [Scenario object overrides](SCENARIO_FORMAT.md#set-object-starting-positions)
+
+### Edit object planning flags
+
+In the same Cypher Shell session, use the case-sensitive object symbol.
+
+```cypher
+MATCH (o:Object {nodeSymbol: 'O121'})
+SET o.suspicious = true, o.manipulable = false
+RETURN o.nodeSymbol, o.suspicious, o.manipulable;
+```
+
+The next graph publication carries the Boolean values in the object’s `object_planning` metadata. Use Cypher `REMOVE` on either property to restore its default. For a one-shot PDDL run, wait for the next snapshot before starting the plan. With `replanning: true`, an edit can invalidate a remaining route or action and trigger a replacement solve. An inspection already confirmed in the current mission stays cleared through replans. Revoking manipulation while the object is held can make the pending placement unsolvable. Saved scenario rules take effect again on retry or a new launch. [Set startup flags by symbol or label](SCENARIO_FORMAT.md#set-object-inspection-and-manipulation-flags)

@@ -16,9 +16,16 @@ from rclpy.time import Time
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from spark_navigation_sim.io.graph_io import load_snapshot, object_symbol
-from spark_navigation_sim.io.heracles_scene import CLEAR_SCENE, LAYERS, POSE, database, point_map, replace_scene
-from spark_navigation_sim.io.scenario_schema import load_yaml, xyz
+from spark_navigation_sim.io.graph_io import apply_object_positions, apply_world_navigation, load_snapshot
+from spark_navigation_sim.io.heracles_scene import (
+    CLEAR_SCENE, HELD_OBJECT_PLANNING, LAYERS, OBJECT_PLANNING, POSE, database, point_map, replace_scene,
+    set_planning_metadata,
+)
+from spark_navigation_sim.io.scenario_schema import (
+    load_yaml,
+    normalize_initial_state,
+    resolve_object_interaction_flags,
+)
 from spark_navigation_sim.ros.graph_publisher_node import SnapshotPublisher
 
 READ_OBJECTS = """
@@ -26,6 +33,7 @@ MATCH (o:Object)
 OPTIONAL MATCH (p:Place|MeshPlace)-[:CONTAINS]->(o)
 RETURN o.nodeSymbol AS symbol, o.center AS center, o.bbox_center AS bbox,
        collect(DISTINCT p.nodeSymbol) AS parents,
+       o[$suspicious] AS suspicious, o[$manipulable] AS manipulable,
        EXISTS { MATCH (:Robot)-[:HOLDS]->(o) } AS held
 """
 
@@ -34,37 +42,34 @@ def symbol_id(symbol):
     return spark_dsg.NodeSymbol(symbol[0], int(symbol[1:])).value
 
 
-def initial_snapshot(graph, overrides):
-    for name, value in overrides.items():
-        node_id = object_symbol(name).value
-        node = graph.get_layer("OBJECTS").find_node(node_id) if graph.has_layer("OBJECTS") else None
-        if node is None:
-            raise ValueError(f"initial_state.objects: {name} is absent from the DSG OBJECTS layer")
-        attrs = node.attributes
-        position = xyz(value, name)
-        box = attrs.bounding_box
-        if box.is_valid():
-            box.world_P_center = [float(c + p - q) for c, p, q in zip(box.world_P_center, position, attrs.position)]
-        attrs.position = list(position)
-    return graph.to_binary(False)
-
-
 def read_graph(db, snapshot):
     graph = spark_dsg.DynamicSceneGraph.from_binary(snapshot)
-    records, _, _ = db.execute_query(READ_OBJECTS, database_="neo4j")
+    records, _, _ = db.execute_query(
+        READ_OBJECTS, database_="neo4j", suspicious="suspicious", manipulable="manipulable",
+    )
     if not graph.has_layer("OBJECTS"):
         return graph
     objects = graph.get_layer("OBJECTS")
     places = [graph.get_layer(name) for name in ("PLACES", "MESH_PLACES") if graph.has_layer(name)]
+    held_planning = {}
     for row in records:
         node_id = symbol_id(row["symbol"])
         node = objects.find_node(node_id)
         if node is None:
             continue
+        flags = {}
+        for key in ("suspicious", "manipulable"):
+            value = row[key]
+            if value is not None:
+                if type(value) is not bool:
+                    raise ValueError(f"Neo4j object {row['symbol']}.{key}: expected a boolean")
+                flags[key] = value
         if row["held"]:
+            held_planning[row["symbol"]] = flags
             graph.remove_node(node_id)
             continue
         attrs = node.attributes
+        set_planning_metadata(attrs.metadata, OBJECT_PLANNING, flags)
         if row["center"] is not None:
             attrs.position = list(row["center"])
         if row["bbox"] is not None and attrs.bounding_box.is_valid():
@@ -82,6 +87,7 @@ def read_graph(db, snapshot):
                 raise RuntimeError(f"Could not attach object {row['symbol']} to {target}")
         for source in allowed - desired:
             graph.remove_edge(node_id, source)
+    set_planning_metadata(graph.metadata, HELD_OBJECT_PLANNING, held_planning)
     return graph
 
 
@@ -124,7 +130,7 @@ def publish(db, snapshot, robot, frame, topic, frequency, reset_graph, *, chat=F
             try:
                 reset_graph()
                 last_pose = None
-                publisher.publish(snapshot)
+                publisher.publish(read_graph(db, snapshot).to_binary(False))
                 response.success = True
                 response.message = str(publisher.message.sequence_number)
             except Exception as error:
@@ -162,6 +168,7 @@ def main():
     parser.add_argument("start_z", type=float)
     parser.add_argument("frame")
     parser.add_argument("topic")
+    parser.add_argument("--world", type=Path)
     parser.add_argument("--chat", action="store_true")
     args = parser.parse_args()
     try:
@@ -176,8 +183,13 @@ def main():
     graph, checksum = load_snapshot(Path(scenario["dsg"]))
     if checksum != args.checksum:
         raise RuntimeError("DSG changed between scenario validation and Heracles import")
-    snapshot = initial_snapshot(graph, scenario["initial_state"].get("objects", {}))
-    start = scenario["initial_state"]["robot_pose"]
+    if args.world is not None:
+        apply_world_navigation(graph, load_yaml(args.world), checksum)
+    initial_state = normalize_initial_state(scenario["initial_state"])
+    object_planning = resolve_object_interaction_flags(initial_state.get("object_interaction_flags", []), graph)
+    apply_object_positions(graph, initial_state.get("object_positions", {}))
+    snapshot = graph.to_binary(False)
+    start = initial_state["robot_pose"]
     pose = {"name": args.robot, "position": {"x": start["x"], "y": start["y"], "z": args.start_z},
             "qx": 0.0, "qy": 0.0, "qz": sin(start["yaw"] / 2), "qw": cos(start["yaw"] / 2)}
     # All simulator services use host networking. Claim the loopback Bolt port for
@@ -200,7 +212,8 @@ def main():
             db.execute_query("CREATE INDEX IF NOT EXISTS FOR (n:Robot) ON (n.name)", database_="neo4j")
 
             def reset_graph():
-                replace_scene(db, spark_dsg.DynamicSceneGraph.from_binary(snapshot), pose)
+                replace_scene(db, spark_dsg.DynamicSceneGraph.from_binary(snapshot), pose,
+                              object_planning=object_planning)
 
             try:
                 reset_graph()

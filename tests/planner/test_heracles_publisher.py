@@ -12,6 +12,65 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_generated_navigation_reaches_neo4j_and_survives_snapshot_reset(tmp_path):
+    import rclpy
+    import spark_dsg
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+
+    from spark_navigation_sim.io.heracles_scene import database
+    from spark_navigation_sim.io.scenario_schema import load_scenario
+    from spark_navigation_sim.io.world_generation import generate
+    from spark_navigation_sim.ros.planner_runner import heracles_session, receive_snapshot, reset_heracles
+
+    source = ROOT / "data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json"
+    world, _ = generate(source)
+    nav = world["navigation"]
+    expected_edges = {frozenset(edge) for edge in nav["edges"]}
+    expected_nodes = set(nav["waypoints"])
+    origin = nav["waypoints"]["P194613"]
+    world_file = tmp_path / "world.yaml"
+    world_file.write_text(yaml.safe_dump(world))
+    scenario_file = tmp_path / "resolved_scenario.yaml"
+    scenario_file.write_text(yaml.safe_dump({
+        "schema_version": 1, "scenario_id": "generated_navigation", "dsg": str(source),
+        "world": str(world_file), "pddl_goal": "(at-place p175223)", "max_duration_s": 30,
+        "initial_state": {"robot_pose": {"x": origin["x"], "y": origin["y"], "yaw": 0.0}},
+    }))
+    scenario = load_scenario(scenario_file)
+    frame = scenario.world.frame
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    def assert_snapshot(payload):
+        graph = spark_dsg.DynamicSceneGraph.from_binary(payload)
+        layer = graph.get_layer("MESH_PLACES")
+        symbol = lambda node_id: spark_dsg.NodeSymbol(node_id).str(True)
+        assert {node.id.str(True) for node in layer.nodes} == expected_nodes
+        assert {frozenset((symbol(edge.source), symbol(edge.target))) for edge in layer.edges} == expected_edges
+
+    rclpy.init(args=[])
+    node = Node("inspect_generated_navigation")
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    try:
+        with heracles_session(scenario, tmp_path, lambda: None, logs=logs) as (topic, check):
+            assert_snapshot(receive_snapshot(node, executor, topic, frame, check))
+            with database() as db:
+                nodes, _, _ = db.execute_query("MATCH (m:MeshPlace) RETURN m.nodeSymbol AS symbol")
+                edges, _, _ = db.execute_query("""
+                    MATCH (a:MeshPlace)-[:MESH_PLACE_CONNECTED]->(b:MeshPlace)
+                    RETURN a.nodeSymbol AS source, b.nodeSymbol AS target
+                """)
+                assert {row["symbol"] for row in nodes} == expected_nodes
+                assert {frozenset((row["source"], row["target"])) for row in edges} == expected_edges
+            assert_snapshot(reset_heracles(node, executor, topic, frame, check))
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
 def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
     import rclpy
     import spark_dsg
@@ -21,18 +80,25 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from spark_navigation_sim.domain.motion import Action
+    from spark_navigation_sim.io.graph_io import object_symbol
     from spark_navigation_sim.io.heracles_manipulation import manipulation_writer
     from spark_navigation_sim.io.scenario_schema import load_scenario
-    from spark_navigation_sim.ros.planner_runner import heracles_session, reset_heracles
+    from spark_navigation_sim.ros.planner_runner import heracles_session, planner_snapshot, reset_heracles
     from spark_navigation_sim.ros.processes import stop
     from spark_navigation_sim.ros.visualization import DEFAULT_HYDRA_CONFIG, start_scene_visualizer
 
     source = ROOT / "scenarios/planning/relocate_swivel_chair_shifted.yaml"
-    scenario = load_scenario(source)
-    expected = scenario.world.objects["o158"]
+    data = load_scenario(source).data
+    object_name, = data["initial_state"]["object_positions"]
+    initial_flags = {"suspicious": True, "manipulable": True}
+    data["initial_state"]["object_interaction_flags"] = [
+        {"type": "symbol", "match": object_name, "flags": initial_flags},
+    ]
+    (tmp_path / "resolved_scenario.yaml").write_text(yaml.safe_dump(data))
+    scenario = load_scenario(tmp_path / "resolved_scenario.yaml")
+    expected = scenario.world.objects[object_name]
     (tmp_path / "logs").mkdir()
-    (tmp_path / "resolved_scenario.yaml").write_text(yaml.safe_dump(scenario.data))
-    object_id = spark_dsg.NodeSymbol("O", 158)
+    object_id = object_symbol(object_name)
     frame = scenario.world.frame
 
     auth = (os.environ["HERACLES_NEO4J_USERNAME"], os.environ["HERACLES_NEO4J_PASSWORD"])
@@ -74,6 +140,7 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
             assert initial.num_edges() == scenario.graph.num_edges()
             original = initial.get_node(object_id.value).attributes.position
             assert original == pytest.approx(expected)
+            assert initial.get_node(object_id.value).attributes.metadata.get()["object_planning"] == initial_flags
 
             _, topics, received = start_scene_visualizer(
                 DEFAULT_HYDRA_CONFIG, scenario.graph_path, scenario.graph, frame,
@@ -113,7 +180,7 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
                     MATCH (o:Object {nodeSymbol: $symbol})
                     SET o.bbox_center = point({
                         x: o.bbox_center.x + ($x - o.center.x), y: o.bbox_center.y, z: o.bbox_center.z
-                    }), o.center = point({x: $x, y: o.center.y, z: o.center.z})
+                    }), o.center = point({x: $x, y: o.center.y, z: o.center.z}), o.suspicious = false
                     RETURN count(o) AS moved
                     """,
                     symbol=object_id.str(True), x=new_x,
@@ -128,13 +195,14 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
             assert attrs.position == pytest.approx([new_x, *original[1:]])
             original_box = initial.get_node(object_id.value).attributes.bounding_box.world_P_center
             assert attrs.bounding_box.world_P_center == pytest.approx([original_box[0] + 0.3, *original_box[1:]])
+            assert attrs.metadata.get()["object_planning"] == {"suspicious": False, "manipulable": True}
 
             original_parent, = initial.get_node(object_id.value).parents()
             place_layer = initial.get_layer(spark_dsg.DsgLayers.PLACES)
             target_parent = max(place_layer.nodes, key=lambda place: abs(place.attributes.position[0] - original[0]))
             target = tuple(map(float, target_parent.attributes.position))
             with manipulation_writer(scenario.graph, scenario.world.robot.name) as write:
-                write(Action("PICK", object_id="o158"))
+                write(Action("PICK", object_id=object_name))
                 picked_sequence, picked = receive_after(
                     updated_sequence, lambda graph: graph.find_node(object_id.value) is None,
                 )
@@ -145,9 +213,23 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
                         RETURN r.name AS robot, EXISTS { MATCH ()-[:CONTAINS]->(o) } AS attached
                     """, symbol=object_id.str(True))
                     assert dict(held[0]) == {"robot": scenario.world.robot.name, "attached": False}
-                write(Action("PLACE", object_id="o158", target=target))
+                    db.execute_query(
+                        "MATCH (o:Object {nodeSymbol: $symbol}) SET o.manipulable = false REMOVE o.suspicious",
+                        symbol=object_id.str(True),
+                    )
+                held_flags = {"manipulable": False}
+                held_sequence, held_graph = receive_after(
+                    picked_sequence, lambda graph: graph.metadata.get().get("held_object_planning", {}).get(
+                        object_id.str(True)
+                    ) == held_flags,
+                )
+                planner_graph = spark_dsg.DynamicSceneGraph.from_binary(
+                    planner_snapshot(held_graph.to_binary(False), updated.to_binary(False), object_name)
+                )
+                assert planner_graph.get_node(object_id.value).attributes.metadata.get()["object_planning"] == held_flags
+                write(Action("PLACE", object_id=object_name, target=target))
                 placed_sequence, placed = receive_after(
-                    picked_sequence, lambda graph: graph.find_node(object_id.value) is not None,
+                    held_sequence, lambda graph: graph.find_node(object_id.value) is not None,
                 )
                 placed_node = placed.get_node(object_id.value)
                 assert placed_node.attributes.position[:2] == pytest.approx(target[:2])
@@ -155,6 +237,7 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
                 placed_box = placed_node.attributes.bounding_box
                 assert min(corner[2] for corner in placed_box.corners()) == pytest.approx(target[2], abs=1e-5)
                 assert placed_node.attributes.semantic_label == attrs.semantic_label
+                assert placed_node.attributes.metadata.get()["object_planning"] == held_flags
                 assert placed_node.attributes.bounding_box.world_P_center == pytest.approx(
                     attrs.bounding_box.world_P_center + (placed_node.attributes.position - attrs.position),
                 )
@@ -168,6 +251,7 @@ def test_database_changes_appear_in_full_ros_snapshots(tmp_path):
             )
             assert restored.has_edge(original_parent, object_id.value)
             assert restored.get_node(object_id.value).attributes.bounding_box.world_P_center == pytest.approx(original_box)
+            assert restored.get_node(object_id.value).attributes.metadata.get()["object_planning"] == initial_flags
     finally:
         for process in reversed(processes):
             stop(process)

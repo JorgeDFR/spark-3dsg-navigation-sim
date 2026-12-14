@@ -5,7 +5,7 @@ from xml.etree.ElementTree import parse
 
 import yaml
 
-for directory in ("src", "tests", "scripts/python"):
+for directory in ("src", "tests", "scripts/python", "visualization"):
     for source in Path(directory).rglob("*.py"):
         ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
 

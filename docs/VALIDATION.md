@@ -29,13 +29,25 @@ make test-integration PROFILE=full TEST_SUITE=planner
 
 For the live check, follow the cabinet-and-bench demo. Confirm that RViz draws the bounding box and route while the robot stays idle. In a physics session, try approving a pickup and a placement in separate turns to see Spot carry the virtual object between plans. After closing chat, look for `gazebo/feedback.json` in the printed run directory. [Chat interface setup and demo](../README.md#chat-interface-in-rviz)
 
+## Check the RViz graph editor
+
+```bash
+make test-integration TEST_SUITE=graph
+make edit-dsg DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+```
+
+The headless suite checks point placement, published object labels and IDs, resizing, relabeling, deletion, undo, and saving with the source mesh. In RViz, use **Publish Point** to place an object on a visible surface. Confirm that an unlabeled cube is centered at the clicked point, then change its label. Delete the object, undo the deletion, and save from its context menu. Reopen the saved copy to check the new object and original mesh. [Graph editor controls](SCENARIO_FORMAT.md#edit-object-boxes-and-add-objects-in-rviz)
+
 ## Check the RViz Scenario Editor
 
 ```bash
 make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
+make edit-scenario SCENARIO=scenarios/chat/office.yaml
 ```
 
 After the scene appears, select the barrier in **Events**, check that the box appears, and drag its center using **Interact**. Apply the event, give the draft a new name, and save a copy. Open that copy and check that the edited box appears at its new location and the existing goal is preserved. [Scenario Editor controls and file locations](SCENARIO_FORMAT.md#create-and-edit-scenarios-in-rviz)
+
+In the Office chat draft, select a door in **Objects** and confirm that it starts suspicious and non-manipulable. Add a symbol rule that clears suspicion for that door. Confirm that another door retains the original flag. In **World**, apply **Legacy generation**, then apply **Mesh-aware generation** and verify that the displayed route and waypoint counts change. Save a copy and reopen it to verify the rule and world source.
 
 ## Check planning, replay, and physics
 
@@ -53,7 +65,7 @@ Set `TEST_SUITE=graph`, `planner`, or `physics` to run one suite. The physics su
 make test-integration TEST_SUITE=graph DSG=/home/spark/data/scenes/my_scene.json
 ```
 
-Run `make test-integration TEST_SUITE=planner` to exercise the Office planning demos and verify that scenario object overrides reach OmniPlanner. The suite checks that the nearby waypoint route covers more than five edges, the patrol skips excluded waypoints, and the supply box reaches its drop-off. The chair detour exercises both manipulation modes and checks that replanning resumes with the chair still held. The suite also checks Hydra's live semantic and separate mesh topics, object removal and reattachment, and restoration on retry. It captures `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` when checking Heracles graph updates.
+Run `make test-integration TEST_SUITE=planner` to exercise the Office planning demos and verify that scenario object overrides reach OmniPlanner. The suite checks that the nearby waypoint route covers more than five edges, the patrol skips excluded waypoints, and the supply box reaches its drop-off. The chair detour exercises both manipulation modes and checks that replanning resumes with the chair still held. The suite also checks that a suspicion flag changes the plan, that database edits reach the snapshot even for held objects, and that retry restores starting values. It captures `DsgUpdate.msg`, `topic-list.txt`, and `topic-info.txt` when checking the live Heracles graph and Hydra's separate semantic and mesh topics.
 
 Test workspaces live in container scratch. To keep the files for inspection, add `DIAGNOSTICS=1` to `make test` or `make test-integration`. For example:
 

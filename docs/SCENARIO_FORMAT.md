@@ -22,15 +22,23 @@ Start from a 3DSG under the data mount, or open an existing mission. Run from an
 ```bash
 make edit-scenario DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
 make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
+make edit-scenario SCENARIO=scenarios/chat/office.yaml
 ```
 
-1. In **Start**, click **2D Pose Estimate** in the RViz toolbar, then click and drag on the scene to set position and heading. The editor snaps the position to a traversable waypoint. To select a waypoint using its elevation, choose **Pick Start Waypoint**, then **Publish Point** in the toolbar and click the scene. Enter yaw separately. For an exact pose on an edge, enter XY and yaw and choose **Apply Pose**. The panel flags potential overlap with known axis-aligned object boxes.
-2. In **Goals**, choose a predicate and search for targets by graph ID. To pick a target in the scene, choose **Pick in View**, then **Publish Point** in the toolbar and click the target. For manipulation, choose **Move object to place** and supply both IDs. Add a clause, then check the PDDL preview. Choose at most one positive robot finish condition. Visits can occur in any order. **Negate** on a visit excludes its waypoints, while negating an object placement requires that the object be absent from that place at the end. **Inspect flagged object** adds a requirement to clear the selected object's suspicion flag.
-3. In **Events**, select an existing event or choose **New Event**. For a box, choose **Pick Center in View** and use **Publish Point** to pick a floor location. Enter the box size, clearance, and time. The box and affected edges update as you edit the values. Use the toolbar's **Interact** tool to drag the center. **Apply Event** keeps the edits in the draft. To reopen the area later, add a **Remove obstacle** event with the same ID. New obstacles receive an unused ID automatically. Selecting an event shows the affected edges at that event's time.
-4. Enter a scenario name and choose **Save Copy**. The editor writes YAML under `output/scenarios/` and resolves the original graph, world, and action-file paths so they still work after saving. **Save Changes** replaces an opened file in that output directory when its name matches the scenario ID. The YAML is reserialized, so comments and formatting may change.
-5. **Open Scenario** loads another YAML in the same RViz session. **Reset Draft** restores the last loaded or saved values. **New Draft** starts an empty PDDL goal and event list from the current graph. Scripted scenarios retain their action-file references. Complex PDDL expressions outside the clause editor are preserved as written.
+| Tab | What to do |
+| --- | --- |
+| **World** | Use **World YAML** to load an authored world, **Mesh-aware generation** to use the embedded mesh and footprint, or **Legacy generation** to export the original navigation. Set an optional footprint radius for generation and choose **Apply World** to see the route and waypoint counts. If the current start is off the new route, the editor snaps it to the nearest connected waypoint. Review goals that use waypoints removed by generation. |
+| **Start** | Use **2D Pose Estimate** in the RViz toolbar. Click and drag to set position and heading, or choose **Pick Start Waypoint** and click using **Publish Point** to select a waypoint by elevation. For an exact pose on an edge, enter XY and yaw and choose **Apply Pose**. The editor warns about potential overlap with object boxes. |
+| **Objects** | Search by label or object symbol, or use **Pick in View** and **Publish Point**. Edit starting XYZ or use **Pick Position in View** and **Publish Point**, then choose **Apply Position**. **Clear Override** restores the world's position. The panel shows the object's effective flags. For PDDL and chat drafts, choose a label or symbol and set each flag to **Yes**, **No**, or **Inherit**, then choose **Apply Rule**. Symbol rules override label rules per flag. **Clear Rule** removes the selected rule. |
+| **Goals** | Choose a predicate and search by graph ID, or use **Pick in View** with **Publish Point**. **Inspect flagged object** only offers objects whose effective **Suspicious** flag is on. The editor warns when a saved inspection is already satisfied or a goal requires moving a non-manipulable object. Choose at most one positive finish condition. Visits can occur in any order. **Negate** on a visit excludes its waypoints. Negating an object placement requires the object to be absent from the place at the end. |
+| **Events** | Select an event or choose **New Event**. Use **Pick Center in View** and **Publish Point** to pick a floor location, or drag an existing box using **Interact**. Enter the size, clearance, and time, then choose **Apply Event**. The route preview shows the blocked edges at the selected time. Use **Remove obstacle** with the same ID to reopen the area later. |
+| **Run** | Set the name, duration, simulator, and path follower. Bézier and B-spline followers accept optional smoothness. PDDL drafts also expose replanning and manipulation write-back to Heracles. Launch saved physics missions with the full profile. |
 
-For a solve-only check of the current PDDL draft, start the editor with `EDITOR_CHECK=1` and choose **Check with Planner**. A successful solve checks the initial planning problem. Run the saved mission to exercise timed obstacles and replanning.
+**Save Copy** writes YAML under `output/scenarios/` and keeps input paths resolvable. **Save Changes** replaces an opened file in that directory when its filename matches the scenario name. YAML comments and formatting may change. Use **Open Scenario** to switch files and **Reset Draft** to restore the last opened or saved values. **New Draft** uses the current graph and starts with an empty goal and event list. The editor preserves scripted action files and complex PDDL expressions. Chat goals are entered at runtime.
+
+Use `WORLD_MODE=legacy` with `DSG` if the graph has no embedded mesh. New graph-based drafts also accept `FOOTPRINT_RADIUS_M` and `EDITOR_CHAT=1`.
+
+For a solve-only check, start the editor with `EDITOR_CHECK=1` and choose **Check with Planner**. When the planner returns a plan, **Goals** lists its actions and RViz shows its route and inspection sightlines. Run the saved mission to exercise timed obstacles and replanning.
 
 Add `DIAGNOSTICS=1` to `make edit-scenario` to retain editor and planner-check diagnostics under `output/diagnostics/scenario-editor/` when you exit.
 
@@ -38,7 +46,10 @@ Add `DIAGNOSTICS=1` to `make edit-scenario` to retain editor and planner-check d
 make edit-scenario SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml EDITOR_CHECK=1
 make validate SCENARIO=/home/spark/output/scenarios/my_mission.yaml
 make run SCENARIO=/home/spark/output/scenarios/my_mission.yaml
+make chat SCENARIO=output/scenarios/my_chat_scene.yaml
 ```
+
+For a physics chat session, pass `SIMULATOR=physics` to `make chat` and use the physics chat image.
 
 Added goals stay marked in lavender across tabs with compact labels such as `visited-place(p123)`. The Goals tab shows the PDDL syntax. Scheduled obstacle boxes stay visible in muted orange, and the blocked edges reflect the current event preview time. The bright box and its **Move obstacle center** handle appear only while editing that box in **Events**.
 
@@ -49,11 +60,13 @@ Added goals stay marked in lavender across tabs with compact labels such as `vis
 | `schema_version` | `1` |
 | `scenario_id` | A name beginning with a letter. Use letters, digits, underscores, and hyphens. |
 | `dsg` | Path to a saved Spark-DSG JSON snapshot. |
-| `world` or `generate_world` | Choose one. Provide a world YAML path or set `generate_world: true`. |
+| `world` or `generate_world` | Choose one. Provide a world YAML path or set `generate_world: true` to run mesh-aware generation. |
+| `world_generation` | Options for `generate_world: true`. Set `mode: legacy` for direct export or `footprint_radius_m` to change the generated robot radius. |
 | `initial_state.robot_pose` | Required `{x, y, yaw}` in the world frame, with distances in meters and yaw in radians. Start on a traversable edge, including either endpoint. |
-| `initial_state.objects` | Optional `{x, y, z}` positions in world-frame meters, keyed by object ID. These entries add or override positions in the simulated world. PDDL scenarios require each listed ID in the graph’s `OBJECTS` layer. |
+| `initial_state.object_positions` | Optional `{x, y, z}` positions in world-frame meters, keyed by object ID. These entries add or override positions in the simulated world. PDDL and chat scenarios require each listed ID in the graph’s `OBJECTS` layer. |
+| `initial_state.object_interaction_flags` | Optional rules for `suspicious` and `manipulable` in PDDL and chat scenarios. Rules select objects by semantic label or by node symbol. |
 | `max_duration_s` | Positive simulation time budget in seconds. Allow time for turning, navigation, and task actions. |
-| `actions` or `pddl_goal` | Choose one. Provide an action-sequence YAML path or a parenthesized PDDL goal. |
+| `actions` or `pddl_goal` | Provide an action-sequence YAML path or a parenthesized PDDL goal. Omit both for a chat draft. |
 | `visualization` | `rviz` (default) or `none`. Override with `VISUALIZATION`. |
 | `simulator` | `minimalist` (default) or `physics`. Override with `SIMULATOR`. Physics requires `PROFILE=full`. |
 | `path_follower` | `waypoint` (default), `bezier`, or `bspline`. Override with `PATH_FOLLOWER`. |
@@ -65,6 +78,27 @@ Added goals stay marked in lavender across tabs with compact labels such as `vis
 | `seed` | Optional nonnegative integer recorded with the run. Defaults to `0`. |
 
 Relative input paths start at the directory containing the scenario YAML. Absolute paths must exist inside the container. Keep custom scenarios under `scenarios/` or refer to them by their absolute path on the data mount.
+
+## Edit object boxes and add objects in RViz
+
+Run the graph editor with the core image and pass the scene's container path as `DSG`. [RViz setup](../README.md#quick-start)
+
+```bash
+make edit-dsg DSG=/home/spark/data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
+make edit-dsg DSG=/home/spark/data/scenes/my_scene.json
+```
+
+1. Find the object by its label and node symbol, such as `chair [O121]`. Zoom in to separate nearby labels, or toggle **Object labels and IDs** in the Displays pane. Use **Interact** and click an object's dot to select it. Objects in the same spot have staggered dots so you can select a duplicate.
+2. Drag a square handle to move that face along its axis. The opposite face stays fixed. Drag the arrows above the box to move the whole box, or drag the ring to rotate it around the vertical axis. If the mesh hides a handle, orbit the view or temporarily turn off **Scene mesh** in the Displays pane.
+3. To add an object, choose **Publish Point** in the RViz toolbar and click a visible surface where you want its center. The editor places an unlabeled 0.5 m cube at the clicked point and selects it. Drag the handles to fit the box, then assign a label.
+4. Right-click the selected object's yellow dot. Choose **Set label** to pick a class from the graph's label space or choose **Unlabeled**. Choose **Delete object** to remove the object and its incident edges from the edited graph. **Undo last edit** also restores a deleted object.
+5. Right-click a dot and choose **Save graph copy**. If you delete the last object, use the **Graph actions** marker in its place to save or undo. Look for `Saved graph to` in the terminal for the full path. Each session writes one JSON file under `output/dsg-editor/`, and later saves in that session update the same copy. Save again to persist an undo.
+
+Changing an object's label preserves its box dimensions. An object without a valid box has a dot and label at its stored position, where you can relabel or delete it.
+
+The saved copy retains the original mesh, object positions for existing objects, and navigation edges. New objects use their final box centers as positions and attach to the nearest `PLACES` node, or the nearest `MESH_PLACES` node if the graph has no usable `PLACES`.
+
+To open a saved copy again, pass its printed `/home/spark/output/dsg-editor/` path as `DSG`. To use it in a mission, set the mission's `dsg` to that path.
 
 ## Use your own scene graph
 
@@ -83,9 +117,19 @@ make inspect DSG=/home/spark/data/scenes/my_scene.json
 make generate-world DSG=/home/spark/data/scenes/my_scene.json
 ```
 
-The exporter prints the path to `world.yaml` under `output/worlds/dsg__*/` on the host. Open the file to find waypoint coordinates and edges. Copy it into the data directory to reuse it as an input, or set `generate_world: true` in the scenario to derive the world each time. Choose the start pose and route or goal to match the new world.
+The exporter prints a `world.yaml` path under `output/worlds/dsg__*/` on the host. To reuse it, copy the YAML into the data directory and reference it as the scenario's `world` alongside the original `dsg`. Alternatively, set `generate_world: true` to derive the world when the scenario loads. Choose a start pose and goals on the generated route graph.
 
-World generation uses `MESH_PLACES` waypoints and their edges for traversal, and imports `OBJECTS` positions when available. Choose connected waypoints for your mission. Crossing edges in the XY projection connect only at shared waypoints. Each waypoint needs distinct XY coordinates. Traversal is idealized from the route graph. The rendered mesh is for viewing, so review edges for clearance before treating the route as physically feasible.
+The default mesh-aware export uses an embedded triangle mesh and the dominant floor near the input MeshPlaces. It checks floor support and a **0.30 m** robot radius on a **5 cm** collision grid. Unknown floor blocks the route centerline. Only mesh geometry receives the radius buffer. The exporter prunes unsafe edges and searches for missing doorway and corridor connections. It keeps existing waypoint IDs where possible and creates new ones where a connector needs a turn. In the simulator, navigation follows straight segments for these worlds because the mesh check certifies their centerlines.
+
+Use the direct export for a mesh-free graph, an uneven or multilevel scene that needs a different floor model, or a scenario that relies on the original topology. It copies `MESH_PLACES` and their edges with idealized traversal. Both modes import `OBJECTS` positions when available.
+
+```bash
+make generate-world DSG=/home/spark/data/scenes/my_scene.json WORLD_MODE=legacy
+```
+
+For on-load generation, the equivalent is `generate_world: true` with `world_generation: {mode: legacy}`. To try another footprint with the mesh-aware mode, set `FOOTPRINT_RADIUS_M` on the export command or `world_generation: {footprint_radius_m: 0.25}` in a scenario.
+
+Review the generated routes in RViz around doors, glass, and scan gaps. A missing obstacle surface may need an authored obstacle. If the scene no longer matches an exported world's source checksum, regenerate the world. Crossing edges in the XY projection connect only at shared waypoints.
 
 To author a route by hand, use `navigation.source: explicit_route_graph` and list named waypoints and undirected edges. Split edges at junctions and at any intermediate waypoints. Set `certified_clearance_radius_m` to the free clearance you can guarantee around the route centerlines and endpoints. It must cover the robot's `footprint_radius_m`. Use `<robot>/map` as the world frame. [Small authored world](../tests/fixtures/worlds/task_route.yaml), [Bundled Office world](../data/worlds/office.yaml)
 
@@ -136,18 +180,19 @@ The domain also defines the predicates below. The default grounder selects which
 | `(initial-pick-reachable o t)` | The initial position of object `o` is within grasping reach from stance `t`. |
 | `(place-reachable p t)` | The position of waypoint `p` is within manipulation reach from stance `t`. |
 | `(placed o)` | A placement action has put down object `o` during the mission. |
-| `(unsafe-place p)` | The planner has marked waypoint `p` unsafe due to a suspicious object. Inspection can clear this flag. |
+| `(unsafe-place p)` | The planner blocks entry to waypoint `p` until the suspicious objects there have been inspected. |
+| `(manipulable o)` | Object `o` is eligible for pick and place actions when their other preconditions are met. |
 
 Use robot `hilbert` with the bundled planner. Each world waypoint needs a distinct, quoted decimal `dsg_node` ID for its `MESH_PLACES` node and XY coordinates within 2 cm of that node. Generated worlds supply these bindings.
 
 ## Set object starting positions
 
-Set `initial_state.objects` to add or override object positions in the simulated world. Supply all three coordinates in world-frame meters and keep the required `robot_pose` in the same block. For a PDDL scenario, use lowercase IDs from the scene graph’s `OBJECTS` layer.
+Set `initial_state.object_positions` to add or override object positions in the simulated world. Supply all three coordinates in world-frame meters and keep the required `robot_pose` in the same block. For PDDL and chat scenarios, use lowercase IDs from the scene graph’s `OBJECTS` layer.
 
 ```yaml
 initial_state:
   robot_pose: {x: 0, y: 0, yaw: 0}
-  objects:
+  object_positions:
     o42: {x: 1.5, y: 2.0, z: 0.8}
 ```
 
@@ -155,7 +200,29 @@ Use a traversable robot pose and object IDs and coordinates from your own scene.
 
 Check the effective starting positions in `resolved_world.yaml`. For a planned pickup from the starting location, compare the `PICK` target in the compiled plan with the object's starting position. In RViz, **Semantic scene graph** shows the overrides before **Start simulation**. Toggle off **Scene mesh** if the original scan obscures the shifted markers. **Retry from start** reapplies the overrides.
 
-For a runnable comparison, use the [original chair mission](../scenarios/planning/relocate_swivel_chair.yaml) and the [shifted chair mission](../scenarios/planning/relocate_swivel_chair_shifted.yaml).
+The [chair mission](../scenarios/planning/relocate_swivel_chair.yaml) picks up desk chair `o165` at its saved position. The [shifted chair mission](../scenarios/planning/relocate_swivel_chair_shifted.yaml) starts the same chair farther up the aisle.
+
+## Set object inspection and manipulation flags
+
+Add `object_interaction_flags` under the existing `initial_state`, alongside `robot_pose`. Use `type: label` and the exact label name from the graph’s `OBJECTS` label space to match a class. Use `type: symbol` and a lowercase object ID to match one object.
+
+```yaml
+  object_interaction_flags:
+    - type: label
+      match: door
+      flags: {suspicious: true, manipulable: false}
+    - type: symbol
+      match: o580
+      flags: {suspicious: false}
+```
+
+Symbol rules override label rules per flag, regardless of YAML order. Here `o580` starts clear and inherits `manipulable: false` from the door rule. Each `type` and `match` pair can appear once.
+
+Run `make chat` to try the bundled Office rule, which marks all doors suspicious and ineligible for pick and place. For a PDDL example, run `make run SCENARIO=scenarios/planning/relocate_swivel_chair.yaml`. Its symbol rule requires inspection of chair `o165` before pickup.
+
+Unset flags use the planner defaults. Semantic labels 0–40 start clear and other labels start suspicious. Objects are eligible for pick and place subject to reach and stance checks. Successful inspection clears an object for the current plan and its replans. Each launch and retry reapplies the scenario rules. [Edit flags in Neo4j during a session](INTERFACES.md#edit-object-planning-flags)
+
+Saved scenarios using `initial_state.objects` or the symbol-keyed `initial_state.object_planning` mapping still load. Use `object_positions` and `object_interaction_flags` in new scenarios.
 
 ## Choose how manipulation updates the graph
 
@@ -166,7 +233,9 @@ Set the top-level `manipulation_graph` field in a PDDL scenario to control how s
 | `unchanged` (default) | Picks and placements update simulator task state only. **Plan and task state** shows simulated object motion. **Semantic scene graph** continues to show the graph published by Heracles, including any edits made directly in Neo4j. |
 | `write_back` | Picks and placements also update Neo4j. The resulting graph changes appear in **Semantic scene graph**. |
 
-To enable write-back, add the following to the scenario YAML and run the mission as usual.
+The three bundled chair missions enable write-back. In RViz, find `O(165)` in **Semantic scene graph** and toggle off **Scene mesh** to see its box disappear at pickup and reappear at drop-off. **Plan and task state** shows the carried object during movement.
+
+To enable write-back in another PDDL mission, add the following to the scenario YAML and run it as usual.
 
 ```yaml
 manipulation_graph: write_back
@@ -195,7 +264,7 @@ Run the chair detour to see a barrier close the direct aisle before the robot tr
 make run SCENARIO=scenarios/planning/detour_with_swivel_chair.yaml
 ```
 
-RViz shows the obstacle's orange bounding box and the blocked traversability edges in red. The replacement plan takes the north aisle with the chair already in the gripper. Run [relocate_swivel_chair.yaml](../scenarios/planning/relocate_swivel_chair.yaml) to compare the same start and goal with the aisle open.
+RViz shows the obstacle's orange bounding box and the blocked traversability edges in red. The replacement plan takes the north aisle with the chair already in the gripper. Run the [chair relocation mission](../scenarios/planning/relocate_swivel_chair.yaml) for the same pickup with an open aisle and a nearer drop-off.
 
 Use `add_obstacle` with an `obstacle_id`, an XYZ `center`, and a positive XYZ `size`. The size gives the full dimensions in meters along the map axes. Each traversal edge closes if its 3D segment touches the box after horizontal expansion by `expansion_m` on each side. This is the total clearance in meters. Omit it to use the robot's `footprint_radius_m`, or set it to zero to use the exact box dimensions. Route intersection checks allow 0.05 m of vertical clearance above and below the box to account for floor height variation. Waypoints without `z` use zero.
 

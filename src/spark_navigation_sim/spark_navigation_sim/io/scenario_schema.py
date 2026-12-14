@@ -15,6 +15,8 @@ from ..domain.world import EPSILON, Obstacle, ObstacleEvent, Robot, World, edge_
 VISUALIZATIONS = ("none", "rviz")
 PATH_FOLLOWERS = ("waypoint", "bezier", "bspline")
 SIMULATORS = ("minimalist", "physics")
+GENERATOR_MODES = ("mesh_aware", "legacy")
+MESH_NAVIGATION = "dsg_mesh_clearance"
 
 
 class InputError(ValueError):
@@ -94,14 +96,24 @@ def load_world(data: dict) -> World:
     if "-" in robot_name:
         raise InputError("robot name must be a valid ROS namespace token")
     nav = data["navigation"]
-    fields(nav, "source waypoints edges", "certified_clearance_radius_m")
-    source = choice(nav["source"], "navigation.source", ("explicit_route_graph", "dsg_mesh_places"))
+    fields(nav, "source waypoints edges", "certified_clearance_radius_m source_dsg_sha256")
+    source = choice(nav["source"], "navigation.source", ("explicit_route_graph", "dsg_mesh_places", MESH_NAVIGATION))
     authored = source == "explicit_route_graph"
+    if source == MESH_NAVIGATION:
+        checksum = nav.get("source_dsg_sha256")
+        if not isinstance(checksum, str) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+            raise InputError("mesh-aware navigation needs the source DSG SHA-256")
+        if "certified_clearance_radius_m" not in nav:
+            raise InputError("mesh-aware navigation needs a certified clearance radius")
+    elif "source_dsg_sha256" in nav:
+        raise InputError("source_dsg_sha256 is only valid for mesh-aware navigation")
     clearance = None
-    if authored and "certified_clearance_radius_m" in nav:
+    if source != "dsg_mesh_places" and "certified_clearance_radius_m" in nav:
         clearance = number(nav["certified_clearance_radius_m"], "clearance radius", 0)
         if clearance < radius:
             raise InputError("route graph clearance is smaller than the robot footprint")
+        if source == MESH_NAVIGATION and clearance != radius:
+            raise InputError("mesh-aware clearance must equal the generated footprint radius")
     elif "certified_clearance_radius_m" in nav:
         raise InputError("dsg_mesh_places uses idealized traversal")
     waypoints = {}
@@ -192,6 +204,7 @@ class Scenario:
     graph_checksum: str
     events: tuple[ObstacleEvent, ...]
     max_ticks: int
+    base_world_data: dict
 
 
 def choice(value, label, choices):
@@ -266,15 +279,120 @@ def load_events(data, world: World, max_ticks: int) -> tuple[ObstacleEvent, ...]
     return tuple(events)
 
 
+def normalize_initial_state(state):
+    fields(state, "robot_pose", "object_positions object_interaction_flags objects object_planning")
+    fields(state["robot_pose"], "x y yaw")
+    state = dict(state)
+    if "objects" in state:
+        if "object_positions" in state:
+            raise InputError("initial_state: use either object_positions or objects")
+        state["object_positions"] = state.pop("objects")
+    if "object_planning" in state:
+        if "object_interaction_flags" in state:
+            raise InputError("initial_state: use either object_interaction_flags or object_planning")
+        legacy = state.pop("object_planning")
+        if not isinstance(legacy, dict):
+            raise InputError("initial_state.object_planning: expected a mapping")
+        state["object_interaction_flags"] = [
+            {"type": "symbol", "match": name, "flags": flags} for name, flags in legacy.items()
+        ]
+    return state
+
+
+def resolve_object_interaction_flags(data, graph):
+    """Expand scenario rules into the per-symbol flags applied by Heracles."""
+    setting = "initial_state.object_interaction_flags"
+    rules = items(data, setting)
+    if not rules:
+        return {}
+    objects = {}
+    labels = set()
+    if graph.has_layer("OBJECTS"):
+        classes = graph.get_labelspace("OBJECTS").labels_to_names
+        labels = set(classes.values())
+        objects = {
+            node.id.str(True).lower(): classes.get(getattr(node.attributes, "semantic_label", None))
+            for node in graph.get_layer("OBJECTS").nodes
+        }
+
+    return resolve_interaction_rules(rules, objects, labels)
+
+
+def resolve_interaction_rules(rules, objects, labels):
+    setting = "initial_state.object_interaction_flags"
+    by_label, by_symbol = {}, {}
+    rules = items(rules, setting)
+    for index, rule in enumerate(rules):
+        context = f"{setting}[{index}]"
+        fields(rule, "type match flags")
+        kind = choice(rule["type"], f"{context}.type", ("symbol", "label"))
+        match = rule["match"]
+        if not isinstance(match, str) or not match.strip():
+            raise InputError(f"{context}.match: expected a nonempty string")
+        if kind == "symbol":
+            if match not in objects:
+                raise InputError(f"{context}: {match!r} is absent from the DSG OBJECTS layer")
+            group = by_symbol
+        else:
+            if match not in labels:
+                raise InputError(f"{context}: {match!r} is absent from the DSG OBJECTS label space")
+            group = by_label
+        if match in group:
+            raise InputError(f"{context}: duplicate {kind} rule for {match!r}")
+        flags = rule["flags"]
+        fields(flags, "", "suspicious manipulable")
+        for key, value in flags.items():
+            if type(value) is not bool:
+                raise InputError(f"{context}.flags.{key}: expected a boolean")
+        group[match] = flags
+
+    resolved = {}
+    for symbol, label in objects.items():
+        flags = {**by_label.get(label, {}), **by_symbol.get(symbol, {})}
+        if flags:
+            resolved[symbol] = flags
+    return resolved
+
+
+def read_run_settings(data, *, visualization=None, simulator=None, path_follower=None, smoothness=None):
+    declared = RunSettings(
+        choice(data.get("visualization", "rviz"), "visualization", VISUALIZATIONS),
+        choice(data.get("simulator", "minimalist"), "simulator", SIMULATORS),
+    )
+    follower = choice(data.get("path_follower", "waypoint") if path_follower is None else path_follower,
+                      "path_follower", PATH_FOLLOWERS)
+    use_yaml_strength = smoothness is None and path_follower != "waypoint" and "smoothness" in data
+    strength = data["smoothness"] if use_yaml_strength else smoothness
+    if strength is not None or use_yaml_strength:
+        strength = number(strength, "smoothness")
+        if not 0 <= strength <= 1:
+            raise InputError("smoothness must be between 0 and 1")
+    if strength not in (None, 0) and follower == "waypoint":
+        raise InputError("smoothness requires the spline path follower")
+    return RunSettings(
+        declared.visualization if visualization is None else choice(visualization, "visualization", VISUALIZATIONS),
+        declared.simulator if simulator is None else choice(simulator, "simulator", SIMULATORS),
+        follower, (0.5 if strength is None else strength) if follower != "waypoint" else 0.0,
+    )
+
+
+def world_generation_options(data):
+    fields(data, "", "mode footprint_radius_m")
+    return {
+        "mode": choice(data.get("mode", "mesh_aware"), "world generator mode", GENERATOR_MODES),
+        "footprint_radius_m": number(data["footprint_radius_m"], "footprint radius", 0)
+        if "footprint_radius_m" in data else None,
+    }
+
+
 def load_scenario(path: Path, *, visualization=None, simulator=None, path_follower=None, smoothness=None, chat=False) -> Scenario:
     data = load_yaml(path)
     fields(data, "schema_version scenario_id max_duration_s dsg initial_state",
            "visualization simulator world generate_world seed actions pddl_goal events expected replanning manipulation_graph "
-           "path_follower smoothness")
+           "path_follower smoothness world_generation")
     version(data)
-    initial_state = data["initial_state"]
-    fields(initial_state, "robot_pose", "objects")
-    fields(initial_state["robot_pose"], "x y yaw")
+    initial_state = normalize_initial_state(data["initial_state"])
+    data["initial_state"] = initial_state
     identifier(data["scenario_id"], "scenario_id")
     seed = integer(data.get("seed", 0), "seed", 0)
     duration = number(data["max_duration_s"], "max duration", 0)
@@ -290,31 +408,16 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, path_follow
 
     if not chat and ("actions" in data) == ("pddl_goal" in data):
         raise InputError("specify exactly one of actions or pddl_goal")
-    declared = RunSettings(
-        choice(data.get("visualization", "rviz"), "visualization", VISUALIZATIONS),
-        choice(data.get("simulator", "minimalist"), "simulator", SIMULATORS),
-    )
-    follower = choice(data.get("path_follower", "waypoint") if path_follower is None else path_follower,
-                      "path_follower", PATH_FOLLOWERS)
-    use_yaml_strength = smoothness is None and path_follower != "waypoint" and "smoothness" in data
-    strength = data["smoothness"] if use_yaml_strength else smoothness
-    if strength is not None or use_yaml_strength:
-        strength = number(strength, "smoothness")
-        if not 0 <= strength <= 1:
-            raise InputError("smoothness must be between 0 and 1")
-    settings = RunSettings(
-        declared.visualization if visualization is None else choice(visualization, "visualization", VISUALIZATIONS),
-        declared.simulator if simulator is None else choice(simulator, "simulator", SIMULATORS),
-        follower, (0.5 if strength is None else strength) if follower != "waypoint" else 0.0,
-    )
-    if strength not in (None, 0) and follower == "waypoint":
-        raise InputError("smoothness requires the spline path follower")
+    settings = read_run_settings(data, visualization=visualization, simulator=simulator,
+                                 path_follower=path_follower, smoothness=smoothness)
     if chat:
         # An existing scenario can serve as the scene and initial-state template.
         for key in ("actions", "pddl_goal", "expected", "replanning", "manipulation_graph"):
             data.pop(key, None)
     planning = chat or "pddl_goal" in data
     goal = data.get("pddl_goal")
+    if "object_interaction_flags" in initial_state and not planning:
+        raise InputError("initial_state.object_interaction_flags requires a PDDL scenario or chat session")
     if "manipulation_graph" in data:
         if not planning:
             raise InputError("manipulation_graph requires a PDDL scenario")
@@ -327,11 +430,13 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, path_follow
         raise InputError("pddl_goal: expected a parenthesized PDDL expression")
     if ("world" in data) == ("generate_world" in data):
         raise InputError("specify exactly one of world or generate_world")
-    from .graph_io import load_snapshot, read_snapshot_json, validate_world_binding
+    from .graph_io import apply_world_navigation, load_snapshot, read_snapshot_json, validate_navigation_source
 
     graph_path = referenced("dsg")
     if "world" in data:
-        world_data = load_yaml(referenced("world"))
+        if "world_generation" in data:
+            raise InputError("world_generation requires generate_world: true")
+        base_world_data = load_yaml(referenced("world"))
         if not planning:
             checksum = read_snapshot_json(graph_path)[1]
     else:
@@ -339,9 +444,10 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, path_follow
             raise InputError("generate_world must be true")
         from .world_generation import generate
 
-        world_data, checksum = generate(graph_path)
+        generation = world_generation_options(data.get("world_generation", {}))
+        base_world_data, checksum = generate(graph_path, **generation)
 
-    world_data = apply_initial_state(world_data, initial_state)
+    world_data = apply_initial_state(base_world_data, initial_state)
     world = load_world(world_data)
     graph = None
     if planning:
@@ -354,7 +460,11 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, path_follow
         if "generate_world" in data and graph_checksum != checksum:
             raise InputError("DSG changed between world generation and planner loading")
         checksum = graph_checksum
-        validate_world_binding(graph, world_data, "MESH_PLACES")
+        apply_world_navigation(graph, world_data, checksum)
+        if "object_interaction_flags" in initial_state:
+            resolve_object_interaction_flags(initial_state["object_interaction_flags"], graph)
+    else:
+        validate_navigation_source(world_data, checksum)
 
     actions_data = load_yaml(referenced("actions")) if "actions" in data else None
     plan = load_actions(actions_data, world) if actions_data is not None else None
@@ -368,13 +478,13 @@ def load_scenario(path: Path, *, visualization=None, simulator=None, path_follow
         **data, "seed": seed, "visualization": settings.visualization, "simulator": settings.simulator,
         "dsg": str(graph_path),
     }
-    if settings.simulator == "physics" or follower != "waypoint" or "path_follower" in data:
-        resolved.update(path_follower=follower, smoothness=settings.smoothness)
+    if settings.simulator == "physics" or settings.path_follower != "waypoint" or "path_follower" in data:
+        resolved.update(path_follower=settings.path_follower, smoothness=settings.smoothness)
     for key in ("world", "actions"):
         if key in data:
             resolved[key] = str(referenced(key))
     return Scenario(resolved, settings, world_data, world, actions_data, plan, goal,
-                    graph_path, graph, checksum, events, max_ticks)
+                    graph_path, graph, checksum, events, max_ticks, base_world_data)
 
 
 def apply_initial_state(world_data, state):
@@ -383,9 +493,11 @@ def apply_initial_state(world_data, state):
     if not isinstance(resolved["robot"], dict):
         raise InputError("world robot must be a mapping")
     resolved["robot"]["initial_pose"] = state["robot_pose"]
-    if "objects" in state:
+    if "object_positions" in state:
         objects = resolved.get("objects", {})
-        if not isinstance(state["objects"], dict) or not isinstance(objects, dict):
-            raise InputError("objects must be a mapping")
-        resolved["objects"] = {**objects, **state["objects"]}
+        if not isinstance(state["object_positions"], dict):
+            raise InputError("initial_state.object_positions must be a mapping")
+        if not isinstance(objects, dict):
+            raise InputError("world objects must be a mapping")
+        resolved["objects"] = {**objects, **state["object_positions"]}
     return resolved

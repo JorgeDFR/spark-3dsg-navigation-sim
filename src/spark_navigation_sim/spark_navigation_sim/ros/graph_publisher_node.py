@@ -6,8 +6,8 @@ import re
 from array import array
 from pathlib import Path
 
-from ..io.graph_io import load_snapshot, summarize, validate_world_binding
-from ..io.scenario_schema import InputError, load_yaml, load_world
+from ..io.graph_io import apply_world_navigation, load_snapshot, summarize, validate_world_binding
+from ..io.scenario_schema import MESH_NAVIGATION, InputError, load_yaml, load_world
 
 
 class SnapshotPublisher:
@@ -58,15 +58,19 @@ def main(argv=None) -> None:
     parser.add_argument("dsg", type=Path)
     parser.add_argument("--frame")
     parser.add_argument("--topic", help="default is /<robot>/sim/graph")
-    parser.add_argument("--world", type=Path, help="validate the world's explicit DSG bindings")
+    parser.add_argument("--world", type=Path, help="validate DSG bindings and apply mesh-aware navigation")
     parser.add_argument("--layer", default="PLACES", choices=("PLACES", "MESH_PLACES"))
     args = parser.parse_args(argv)
     try:
         graph, checksum = load_snapshot(args.dsg)
         if args.world:
             world_data = load_yaml(args.world)
-            validate_world_binding(graph, world_data, args.layer)
-            if args.frame and load_world(world_data).frame != args.frame:
+            world = load_world(world_data)
+            if world_data["navigation"]["source"] == MESH_NAVIGATION:
+                apply_world_navigation(graph, world_data, checksum)
+            else:
+                validate_world_binding(graph, world_data, args.layer)
+            if args.frame and world.frame != args.frame:
                 raise InputError("--frame does not match the bound world")
         if args.command == "publish" and not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*/map", args.frame or ""):
             raise InputError("publish requires --frame <robot>/map")

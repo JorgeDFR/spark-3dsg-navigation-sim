@@ -1,4 +1,4 @@
-# Move the chair via the north aisle when a barrier closes the direct aisle.
+# Move the desk chair (o165) via the north aisle when a barrier closes the direct aisle.
 schema_version: 1
 scenario_id: detour_with_swivel_chair
 dsg: ../../data/scenes/examples/uhumans2_office_ade20k_full_dsg_with_mesh.json
@@ -8,9 +8,14 @@ initial_state:
     x: -4.0097575187683105
     y: 36.1109733581543
     yaw: -1.5436383292438345
+  object_interaction_flags:
+    - type: symbol
+      match: o165
+      flags: {suspicious: true}
 max_duration_s: 100
+manipulation_graph: write_back
 pddl_goal: >-
-  (object-in-place o158 p78989)
+  (object-in-place o165 p78989)
 replanning: true
 events:
   # The barrier appears during the approach and blocks the planned route after pickup.

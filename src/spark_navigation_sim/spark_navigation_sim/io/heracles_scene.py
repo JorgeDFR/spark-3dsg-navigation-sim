@@ -18,6 +18,8 @@ PARENTS = {
     "Room": ("Building",),
 }
 LABELS = tuple(label for label, _ in LAYERS.values()) + ("Robot",)
+OBJECT_PLANNING = "object_planning"
+HELD_OBJECT_PLANNING = "held_object_planning"
 CLEAR_SCENE = "MATCH (n:" + "|".join(LABELS) + ") DETACH DELETE n"
 POSE = """
 MERGE (r:Robot {name: $name})
@@ -38,6 +40,17 @@ def database():
 def point_map(values):
     xyz = tuple(map(float, values))
     return dict(zip("xyz", xyz, strict=True)) if all(map(isfinite, xyz)) else None
+
+
+def set_planning_metadata(metadata, key, flags):
+    values = dict(metadata.get())
+    if flags:
+        values[key] = flags
+    elif key in values:
+        del values[key]
+    else:
+        return
+    metadata.set(values)
 
 
 def heracles_layers(graph):
@@ -86,7 +99,7 @@ def write_relationships(tx, edges, *, available_only=False):
         """, rows=rows).consume()
 
 
-def replace_scene(db, graph, pose):
+def replace_scene(db, graph, pose, *, object_planning):
     rows_by_label = {}
     for name, layer in heracles_layers(graph):
         label, _ = LAYERS[name]
@@ -103,6 +116,7 @@ def replace_scene(db, graph, pose):
                 row["properties"]["class"] = classes.get(getattr(attrs, "semantic_label", None))
             if label == "Object":
                 row["properties"]["name"] = attrs.name
+                row["properties"].update(object_planning.get(symbol.lower(), {}))
                 row["bbox_center"] = point_map(attrs.bounding_box.world_P_center)
                 row["bbox_dim"] = point_map(attrs.bounding_box.dimensions)
             rows.append(row)

@@ -1,4 +1,4 @@
-"""Project a static Spark-DSG snapshot into an idealized simulator world."""
+"""Generate a simulator world from a static Spark-DSG snapshot."""
 
 import argparse
 from pathlib import Path
@@ -7,7 +7,7 @@ from tempfile import mkdtemp
 import yaml
 
 from .graph_io import read_snapshot_json
-from .scenario_schema import InputError, load_world, number
+from .scenario_schema import GENERATOR_MODES, MESH_NAVIGATION, InputError, choice, load_world, number
 
 OUTPUT_ROOT = Path("/home/spark/output")
 PLACE_LAYER = "MESH_PLACES"
@@ -80,24 +80,47 @@ def world_from_snapshot(snapshot):
     }
 
 
-def generate(path: Path) -> tuple[dict, str]:
-    snapshot, checksum = read_snapshot_json(path)
+def generate_snapshot(snapshot, checksum, *, mode="mesh_aware", footprint_radius_m=None):
+    choice(mode, "world generator mode", GENERATOR_MODES)
     try:
         world = world_from_snapshot(snapshot)
+        if footprint_radius_m is not None:
+            world["robot"]["footprint_radius_m"] = number(footprint_radius_m, "footprint radius", 0)
+        if mode == "mesh_aware":
+            from .mesh_navigation import mesh_navigation
+
+            radius = world["robot"]["footprint_radius_m"]
+            navigation = world["navigation"]
+            waypoints, edges = mesh_navigation(snapshot, navigation, radius)
+            navigation.update(
+                source=MESH_NAVIGATION,
+                source_dsg_sha256=checksum,
+                certified_clearance_radius_m=radius,
+                waypoints=waypoints,
+                edges=[list(edge) for edge in edges],
+            )
     except InputError:
         raise
     except (AttributeError, KeyError, TypeError, ValueError) as error:
-        raise InputError(f"{path}: invalid Spark-DSG snapshot: {error}") from error
+        raise InputError(f"invalid Spark-DSG snapshot: {error}") from error
     load_world(world)
+    return world
+
+
+def generate(path: Path, *, mode="mesh_aware", footprint_radius_m=None) -> tuple[dict, str]:
+    snapshot, checksum = read_snapshot_json(path)
+    world = generate_snapshot(snapshot, checksum, mode=mode, footprint_radius_m=footprint_radius_m)
     return world, checksum
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dsg", type=Path)
+    parser.add_argument("--mode", choices=GENERATOR_MODES, default="mesh_aware")
+    parser.add_argument("--footprint-radius-m", type=float)
     args = parser.parse_args()
     try:
-        world, _ = generate(args.dsg)
+        world, _ = generate(args.dsg, mode=args.mode, footprint_radius_m=args.footprint_radius_m)
     except (InputError, OSError) as error:
         parser.error(str(error))
     root = OUTPUT_ROOT / "worlds"

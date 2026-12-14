@@ -27,7 +27,7 @@ renderer:
             default_color: [128, 128, 128]
             wrap_colors: true
       edges: {draw: false}
-      text: {draw: true, adapter: {type: LabelTextAdapter}, height: 0.5, scale: 0.45, color: black}
+      text: {draw: true, adapter: {type: LabelIdTextAdapter}, height: 0.5, scale: 0.45, color: black}
       bounding_boxes: {draw: true, collapse: true, scale: 0.04, edge_scale: 0.03, alpha: 0.65}
     2p*: # Acquisition agents
       visualize: false
